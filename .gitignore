@@ -2,7 +2,7 @@
 
 # Ignored stuff
 .venv
-confluence-info.md
+info/
 
 # compiled output
 /dist
