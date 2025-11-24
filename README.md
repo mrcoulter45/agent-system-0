@@ -1,0 +1,88 @@
+## Codex MCP Workflow
+
+`agent-system/` is designed to be imported as a read-only submodule. It only contains the orchestration code plus framework specs and expects the host project (the repo root) to provide all task-specific artifacts (requirements, test plans, generated code, etc.). The Python runner wires the OpenAI **agents** SDK into the Codex CLI’s MCP server, handles environment setup (proxy, TLS, tracing), and streams Codex events while the host project files are created or updated.
+
+### Project Layout
+
+```
+repo-root/
+├── agent-system/          # submodule: codex_mcp.py, shared specs, tooling
+│   └── spec/
+├── AGENT_TASKS.md         # host-provided task breakdown
+├── REQUIREMENTS.md        # host-provided product goals
+├── TEST.md                # host-provided acceptance checks
+├── backend/               # generated backend outputs live here
+├── frontend/              # generated frontend outputs live here
+├── design/                # AI-generated UX docs (design_spec.md, wireframe.md, ...)
+└── tests/                 # smoke scripts + test plans
+```
+
+Run orchestration from the project root so Codex writes into the host folders:
+
+```bash
+python agent-system/codex_mcp.py
+```
+
+### Prerequisites
+
+1. **Python 3.11+** (the repo was bootstrapped with 3.12) and `virtualenv`.
+2. **Node.js + npm** so `npx codex …` can download the Codex CLI (or install it globally: `npm install -g @openai/codex`).
+3. An **Arm OpenAI proxy API key** plus the CA bundle path exposed by IT.
+4. Access to edit `~/.codex/config.toml`.
+
+### One-time Setup
+
+1. Clone this repo and create a virtual environment:
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate
+   pip install --upgrade pip
+   pip install openai agents httpx python-dotenv
+   ```
+2. Create a `.env` file with your proxy settings (sample):
+   ```
+   OPENAI_BASE_URL=https://openai-api-proxy.geo.arm.com/api/providers/openai/v1
+   OPENAI_API_KEY=pk-XXXXXXXXXXXXXXXXXXXXXXXX
+   OPENAI_CA_BUNDLE=/path/to/ARM-Enterprise-PKI-Root-CA.pem
+   ```
+   The script auto-loads this file and exports the right combo of `OPENAI_*`, `REQUESTS_CA_BUNDLE`, and `NODE_EXTRA_CA_CERTS`.
+3. Configure Codex to use the Arm proxy by editing `~/.codex/config.toml` (key fields shown below). Also disable the default LLDB MCP entry since it cannot start in this setup:
+   ```toml
+   model_provider = "arm_proxy"
+   disable_response_storage = true
+
+   [model_providers.arm_proxy]
+   name = "openai"
+   base_url = "https://openai-api-proxy.geo.arm.com/api/providers/openai/v1"
+   wire_api = "responses"
+   env_key  = "OPENAI_API_KEY"
+
+   [mcp_servers.lldb]
+   enabled = false
+   ```
+4. Ensure the Arm root certificate is installed in your OS trust store. If not, run the official helper script inside your virtual environment to append the cert to `certifi`:
+   ```bash
+   curl -sSfL https://artifactory.arm.com/artifactory/vault.pki/ent-pki/helpers/python/certifi-install-root.sh | sh
+   ```
+   (See `confluence-info.md` for background.) Afterwards, point `OPENAI_CA_BUNDLE` (and `NODE_EXTRA_CA_CERTS`) at the installed PEM if needed.
+
+### Running the Agents
+
+1. Activate the virtual environment (`source .venv/bin/activate`).
+2. From the project root, execute `python agent-system/codex_mcp.py`. The script will:
+   - Load `.env`, configure the OpenAI SDK to hit the proxy, and disable tracing.
+   - Patch the MCP schema so Codex’s custom `codex/event` notifications are accepted.
+   - Spawn `npx codex mcp-server` with the proxy-aware environment and stream Codex events to the terminal (look for `[Codex MCP] …` lines).
+3. Watch the live log to follow Codex’s reasoning, commands, patch applications, and final summary. When the run finishes, inspect `frontend/`, `backend/`, `design/`, and `tests/` for updated artifacts.
+
+### Troubleshooting
+
+- **`APIConnectionError: nodename nor servname provided`** — the proxy host can’t be resolved. Confirm you’re on the right network/VPN and the CA bundle path is valid.
+- **`Invalid API key` tracing warnings** — ensure `OPENAI_AGENTS_DISABLE_TRACING=true` is set before importing `agents` (already done in `codex_mcp.py`). For Codex itself, the script also exports `OTEL_SDK_DISABLED=true`.
+- **LLDB MCP failures** — keep `[mcp_servers.lldb].enabled = false` unless you have a local MCP-compatible debugger running.
+- **Need quieter/noisier logs** — tweak `_log_codex_messages()` in `codex_mcp.py` to filter or enrich the events emitted by Codex.
+
+### Invocation shortcuts
+
+- **Terminal:** `python agent-system/codex_mcp.py`
+- **VS Code Codex extension:** open the repo and chat “please invoke agent-system/codex_mcp.py”.
