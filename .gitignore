@@ -1,0 +1,93 @@
+# See http://help.github.com/ignore-files/ for more about ignoring files.
+
+# Ignored stuff
+.venv
+confluence-info.md
+
+# compiled output
+/dist
+/tmp
+/out-tsc
+/.angular/
+/storybook-static
+# Only exists if Bazel was run
+/bazel-out
+
+# dependencies
+/node_modules
+/.pnp.*
+.pnp.js
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/sdks
+!.yarn/versions
+.yarn/cache
+.yarn/build-state.yml
+.yarn/install-state.gz
+
+# environment files
+.env
+.env.*.local
+.env.local
+.env.development
+.env.production
+.env.test
+.env.staging
+!.env.example
+!.env.sample
+
+# profiling files
+chrome-profiler-events*.json
+
+# IDEs and editors
+/.idea
+.project
+.classpath
+.c9/
+*.launch
+.settings/
+*.sublime-workspace
+
+# IDE - VSCode
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+.history/*
+
+# misc
+/.sass-cache
+/connect.lock
+/coverage
+/libpeerconnection.log
+npm-debug.log
+yarn-error.log
+pnpm-debug.log*
+lerna-debug.log*
+testem.log
+/typings
+*.tsbuildinfo
+/.eslintcache
+/.stylelintcache
+/.turbo/
+/.nx/cache
+/cypress/screenshots
+/cypress/videos
+/cypress/downloads
+/playwright-report
+/test-results
+/test-results.xml
+.stryker-tmp
+*.tgz
+*.swp
+*~
+
+# Codex agent work artifacts
+/docs/codex-agent/tasks/
+
+# System Files
+.DS_Store
+Thumbs.db
