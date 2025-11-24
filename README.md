@@ -17,7 +17,7 @@ repo-root/
 └── tests/                 # smoke scripts + test plans
 ```
 
-Run orchestration from the project root so Codex writes into the host folders:
+Run orchestration from the project root so Codex writes into the host folders (the `.agent/` directory is reserved for transient run artifacts and should remain git-ignored; persistent documentation belongs under `agent-information/`):
 
 ```bash
 python agent-system/codex_mcp.py
@@ -70,6 +70,11 @@ python agent-system/codex_mcp.py
 ### Running the Agents
 
 0. In the project root, create `AGENT-TASK.md` containing the high-level task description (this file is required; the orchestration run will read it as the user prompt).
+1. Run the bootstrapper once to capture project metadata (required for fast context loading):
+   ```bash
+   python agent-system/bootstrap_project.py
+   ```
+   This generates `agent-information/bootstrap/project_profile.json`, `agent-information/bootstrap/context_index.json`, and `agent-information/docs/bootstrap-report.md`. Commit the `agent-information/` directory so all contributors share the same context snapshot.
 1. Activate the virtual environment (`source agent-system/.venv/bin/activate` from the repo root, or `cd agent-system && source .venv/bin/activate`).
 2. From the project root, execute `python agent-system/codex_mcp.py`. The script will:
    - Load `.env`, configure the OpenAI SDK to hit the proxy, and disable tracing.
