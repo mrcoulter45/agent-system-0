@@ -479,7 +479,7 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
         mcp_servers=[codex_mcp_server],
     )
 
-        tester_agent = Agent(
+    tester_agent = Agent(
             name="Tester",
             instructions=(
                 f"""{RECOMMENDED_PROMPT_PREFIX}"""
