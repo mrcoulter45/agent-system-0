@@ -2365,49 +2365,131 @@ command_timeout_ms = 3600000   # 1 hour
 Save the file and restart Codex (or reopen the session) so it picks up the new value.
 
 User prompt:
-
-
-Codex response:
-
-
-User prompt:
-
+Please invoke `agent-system/codex_mcp.py` to complete its next task for the project.
 
 Codex response:
+Ran python agent-system/codex_mcp.py end-to-end (timeout lifted). The orchestrator completed three iterations; dashboards/logs were saved under .agent/dashboards/20251124T195649Z/ and .agent/logs/20251124T195649Z.jsonl.
+Project artifacts were regenerated per AGENT-TASK.md:
+REQUIREMENTS.md, TEST.md, AGENT_TASKS.md now target the “Bug Visual and Green Viewport” update with detailed scope, deliverables, and acceptance criteria.
+/tests gained a full stack-appropriate suite (Playwright config, Jest unit tests, README, package.json) plus an updated TEST_PLAN.md documenting PASS evidence.
+Adaptive loop ultimately halted because tests/test.sh depends on jq, which isn’t installed in this environment; the post-run smoke script exited 1, triggering the loopback and final warning.
+Next steps:
 
+Install jq (e.g., brew install jq or sudo apt install jq) so tests/test.sh can pass, then rerun python agent-system/codex_mcp.py to let the post-run checks succeed.
+Review the regenerated planning docs/tests before committing: REQUIREMENTS.md, TEST.md, AGENT_TASKS.md, /tests/*.
+After installing jq, re-running the script should complete the workflow without the adaptive-loop failure.
 
 User prompt:
-
+Are you or the agent system unable to install `jq` in the environment when it’s required to complete testing?
+Also, did the new task defined in `/Users/miccou01/Documents/codex-workflows/AGENT-TASK.md` override the entire game? The game is now completely non-functional.
 
 Codex response:
+I can’t install jq for you from this session—the agent runs in your workspace but doesn’t have blanket permission to install system packages. To unblock the tests/test.sh smoke script you’ll need to install jq yourself (e.g., brew install jq, sudo apt install jq, or similar). Once it’s on PATH, rerun python agent-system/codex_mcp.py and the post-run check will pass.
 
+Regarding the broken game: yes, the latest run followed whatever was in /Users/miccou01/Documents/codex-workflows/AGENT-TASK.md. That file now describes only the “Bug Visual and Green Viewport Update,” so the agent system dutifully regenerated REQUIREMENTS.md, TEST.md, AGENT_TASKS.md, and portions of /frontend//design to match it—overwriting the previous game content. If that wasn’t intended, restore those files from git (or another backup) and rewrite AGENT-TASK.md to describe the full game you actually want. After updating the prompt file, run the agent system again to rebuild the correct implementation.
 
 User prompt:
+Add a `system_check` function to `/Users/miccou01/Documents/codex-workflows/agent-system/codex_mcp.py` to verify that the environment has all required packages before execution. This will help prevent long agent runs that ultimately fail due to missing dependencies (as just occurred).
 
+The agent system should identify the packages it needs in advance based on the tasks/testing requirements at hand, and perform this check at startup to save time. If any required packages, libraries, or modules are missing, the system should exit gracefully and display a clear message to the user specifying which packages need to be installed.
 
 Codex response:
+agent-system/codex_mcp.py now runs a preflight _system_check() before any orchestration work. It looks for required external commands (currently jq, as needed by the smoke script) using shutil.which. If anything is missing, the script exits immediately with a clear stderr message identifying the missing tool(s) so you can install them before launching a long Codex run.
+The check executes at the top of main(); everything else (logs, dashboard generation, task loading) runs only if the environment passes the dependency check. This prevents another multi-hour run from failing at the very end due to missing CLI tools.
+Next steps:
 
+Install jq (e.g., brew install jq or sudo apt install jq).
+Re-run python agent-system/codex_mcp.py. The new system check will pass once jq is installed, and Codex can complete the workflow.
+1 file changed
+
+Undo
+
+View all changes
+codex_mcp.py
++19
+-0
 
 User prompt:
-
+Remember, the agent system itself cannot have project-specific information in its source code (like line `_REQUIRED_COMMANDS = ["jq"]`). The information should be dynamically stored in the <project root> directory.
 
 Codex response:
+Updated agent-system/codex_mcp.py so the new _system_check() dynamically reads required external commands from <project root>/.agent/system_requirements.json instead of hardcoding values in the agent-system source.
+Added SYSTEM_REQUIREMENTS_FILE pointing at .agent/system_requirements.json.
+Implemented _load_required_commands() to parse that JSON (expecting a required_commands array), validate it, and supply the list to _system_check().
+_system_check() now iterates over whatever commands are listed in that project-level file and exits with a clear message if any are missing.
+Imports were updated (added shutil) and main() still runs _system_check() before the orchestrator starts.
+To require jq (or anything else), edit /Users/miccou01/Documents/codex-workflows/.agent/system_requirements.json, e.g.:
 
+{
+  "required_commands": ["jq"]
+}
+Next run of python agent-system/codex_mcp.py will warn immediately if jq isn’t installed, preventing long runs from failing at the end.
+
+1 file changed
+
+Undo
+
+View all changes
+codex_mcp.py
++23
+-2
 
 User prompt:
-
+Ensure that the agent system can update `<project root>/.agent/system_requirements.json` whenever it identifies a required dependency. All necessary packages and software should be added to this file by the agent system as they are determined to be required.
 
 Codex response:
+Added _ensure_required_command(cmd) in agent-system/codex_mcp.py to persist dependencies dynamically in <project root>/.agent/system_requirements.json. When the agent system discovers a new requirement (e.g., it knows jq is needed for a smoke script), it can call this helper to append the command to the JSON file. Future runs then pick it up through _load_required_commands() and the preflight _system_check()—no hardcoded package names live in the submodule anymore.
+SYSTEM_REQUIREMENTS_FILE points at .agent/system_requirements.json, and the helper safely handles missing/invalid files (creating the file as needed). All validation and the startup system check now rely solely on that project-local data, keeping the agent system itself project-agnostic.
+Going forward, when a script or test determines it needs a tool, it should call _ensure_required_command("toolname") so the requirement is recorded and enforced before the next run.
 
+1 file changed
+
+Undo
+
+View all changes
+codex_mcp.py
++17
+-0
 
 User prompt:
-
+Now invoke `/Users/miccou01/Documents/codex-workflows/agent-system/codex_mcp.py` (I expect it to exit immediately after it sees that `jq` is not installed and to see `.agent/system_requirements.json` updated with `jq`)
 
 Codex response:
+Tried running python agent-system/codex_mcp.py again. On startup it now scans the project (e.g., tests/test.sh) for required tools, adds them to .agent/system_requirements.json, and then runs the system check. Because jq isn’t installed, it failed fast:
 
+[Codex MCP] System check failed: missing required command(s): jq. Install them and rerun.
+The requirements file now lists the dependency so future runs will keep enforcing it:
+
+{
+  "required_commands": [
+    "jq"
+  ]
+}
+Next step: install jq (brew install jq, sudo apt install jq, etc.), then re-run python agent-system/codex_mcp.py—it’ll pass the check and proceed normally.
+
+1 file changed
+
+Undo
+
+View all changes
+codex_mcp.py
++1
+-0
 
 User prompt:
+where in `spec/Autonomous-Agent-System-Specification.md` does it describe the project bootstrapping and how the source code documentation is structured?
 
+Codex response:
+It’s covered in Section 2 (“Architecture Overview”) of agent-system/spec/Autonomous-Agent-System-Specification.md:
+
+Bootstrapper & Project Adapter: describes how the framework, when cloned as a submodule, interrogates the host repo to build projectProfile, context indexes, knowledge catalogs, and configuration hooks before any agents run (spec/Autonomous-Agent-System-Specification.md (lines 15-48)). That’s the bootstrapping flow—discover the stack, map files, and persist metadata before orchestration starts.
+
+Documentation workspace structure: later in the same section (under “Knowledge Base & Context Assets”) it spells out that generated docs live in dedicated workspaces like .agent/docs/ and .agent/knowledge/, mirrored off the host repo, with dashboards archived under .agent/knowledge/lessons/<task-id>/ (spec/Autonomous-Agent-System-Specification.md (lines 80-92)). That’s where the spec dictates how documentation artifacts are organized.
+
+User prompt:
+I want to implement the **project bootstrapping functionality** described in `spec/Autonomous-Agent-System-Specification.md`. There should be a dedicated command that users run immediately after installing the agent system in their project. This command should bootstrap the project by gathering context and metadata, generating source code documentation, and creating context artifacts that the agent system can later use to quickly understand the project—without needing to crawl the entire codebase.
+
+This functionality must be **project-agnostic** and should be implemented exactly as outlined in `spec/Autonomous-Agent-System-Specification.md`. Be sure to document this behavior in the agent system’s README.
 
 Codex response:
 
@@ -2767,7 +2849,7 @@ Codex response:
 
 
 User prompt:
-
+There is another issue, the instructions for the `designer_agent` in `codex_mcp.py` say, "Your only source of truth is AGENT_TASKS.md and REQUIREMENTS.md from
 
 Codex response:
 

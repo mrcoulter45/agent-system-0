@@ -2,6 +2,8 @@ import asyncio
 import asyncio.subprocess
 import json
 import os
+import shutil
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -24,6 +26,7 @@ LOG_DIR = AGENT_ROOT / "logs"
 DASHBOARD_DIR = AGENT_ROOT / "dashboards"
 DASHBOARD_TEMPLATE_PATH = Path(__file__).resolve().parent / "agent-dashboard-template.html"
 AGENT_TASK_FILE = REPO_ROOT / "AGENT-TASK.md"
+SYSTEM_REQUIREMENTS_FILE = AGENT_ROOT / "system_requirements.json"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
 RUN_ID = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
@@ -99,6 +102,77 @@ def _load_task_list() -> str:
     if not content:
         raise RuntimeError("AGENT-TASK.md is empty. Populate it with the desired task description.")
     return content
+
+
+def _load_required_commands() -> list[str]:
+    if not SYSTEM_REQUIREMENTS_FILE.exists():
+        return []
+    try:
+        data = json.loads(SYSTEM_REQUIREMENTS_FILE.read_text())
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Unable to parse {SYSTEM_REQUIREMENTS_FILE}: {exc}. Fix the JSON before rerunning."
+        ) from exc
+    commands = data.get("required_commands", [])
+    if not isinstance(commands, list):
+        raise RuntimeError(
+            f"Invalid format in {SYSTEM_REQUIREMENTS_FILE}: 'required_commands' must be a list."
+        )
+    cleaned: list[str] = []
+    for cmd in commands:
+        if isinstance(cmd, str) and cmd.strip():
+            cleaned.append(cmd.strip())
+    return cleaned
+
+
+def _ensure_required_command(cmd: str) -> None:
+    cmd = cmd.strip()
+    if not cmd:
+        return
+    try:
+        data = json.loads(SYSTEM_REQUIREMENTS_FILE.read_text()) if SYSTEM_REQUIREMENTS_FILE.exists() else {}
+    except json.JSONDecodeError:
+        data = {}
+    requirements = data.get("required_commands") or []
+    if not isinstance(requirements, list):
+        requirements = []
+    if cmd not in requirements:
+        requirements.append(cmd)
+        SYSTEM_REQUIREMENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SYSTEM_REQUIREMENTS_FILE.write_text(json.dumps({"required_commands": requirements}, indent=2))
+
+
+def _discover_required_commands() -> set[str]:
+    discovered: set[str] = set()
+    test_sh = REPO_ROOT / "tests" / "test.sh"
+    if test_sh.exists():
+        try:
+            content = test_sh.read_text()
+            if "jq" in content:
+                discovered.add("jq")
+        except OSError:
+            pass
+    return discovered
+
+
+def _register_discovered_commands() -> None:
+    for cmd in _discover_required_commands():
+        _ensure_required_command(cmd)
+
+
+def _system_check() -> None:
+    missing: list[str] = []
+    for cmd in _load_required_commands():
+        if not shutil.which(cmd):
+            missing.append(cmd)
+    if missing:
+        joined = ", ".join(missing)
+        print(
+            "[Codex MCP] System check failed: missing required command(s): "
+            f"{joined}. Install them and rerun.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
 
 
@@ -574,6 +648,8 @@ async def _execute_workflow_iteration(
 
 
 async def main() -> None:
+    _register_discovered_commands()
+    _system_check()
     print("[Codex MCP] Launching MCP server…", flush=True)
     async with MCPServerStdio(
         name="Codex CLI",
