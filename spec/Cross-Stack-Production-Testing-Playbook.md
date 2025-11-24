@@ -172,6 +172,13 @@ Verilog/SystemVerilog, VHDL, SystemC/TLM-2.0, Chisel (Scala), SVA/PSL, Tcl (EDA)
 * **Visual regression** (Percy/Chromatic/Loki)
 * **Contract tests** (Pact), **API mocks**, **bundle size/regression**
 
+**TestingAgent contract:** For any workflow targeting this stack, the TestingAgent must:
+
+1. Scaffold and maintain an automated unit suite (Jest, Vitest, or Testing Library wrappers) that exercises timer logic, scoring increments, component state transitions, and any stack-specific helpers. Execute the suite via `npm test` (or `npx vitest run`) and record the PASS result, command, and timestamp inside `TEST_PLAN.md`.
+2. Build a Playwright end-to-end suite (TypeScript preferred) plus `playwright.config.ts` that drives the browser through representative flows (e.g., start round, interact with UI, submit data to backend, verify leaderboard/offline fallbacks). Run `npx playwright test` and capture PASS evidence.
+3. Ensure smoke/API scripts defined by the project (e.g., curl-based health checks) are also executed and passing.
+4. Block handoff to downstream agents until every required suite (unit, Playwright, smoke) has been created, run, and reported as passing. If any test fails, re-open a FixPlan loopback rather than progressing.
+
 ## DevOps (bash, Jenkins, Groovy, Docker, etc.)
 
 * **Shell**: `bats`, **shellcheck**, **shfmt**

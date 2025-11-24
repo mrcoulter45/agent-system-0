@@ -1,6 +1,9 @@
 import asyncio
+import asyncio.subprocess
+import json
 import os
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -13,6 +16,90 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # Ensure all agent commands run relative to the host project root, keeping
 # agent-system/ read-only and project-agnostic.
 os.chdir(REPO_ROOT)
+
+MAX_ITERATIONS = int(os.getenv("AGENT_SYSTEM_MAX_ITERATIONS", "3"))
+POST_RUN_TEST_SCRIPT = Path("tests/test.sh")
+AGENT_ROOT = REPO_ROOT / ".agent"
+LOG_DIR = AGENT_ROOT / "logs"
+DASHBOARD_DIR = AGENT_ROOT / "dashboards"
+DASHBOARD_TEMPLATE_PATH = Path(__file__).resolve().parent / "agent-dashboard-template.html"
+AGENT_TASK_FILE = REPO_ROOT / "AGENT-TASK.md"
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
+RUN_ID = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+RUN_START_TS = datetime.utcnow()
+RUN_LOG_PATH = LOG_DIR / f"{RUN_ID}.jsonl"
+LOG_INDEX_PATH = LOG_DIR / "index.json"
+HANDOFF_EVENT_TYPES = {"handoff", "handoff_request", "transfer", "handoff_summary", "transfer_to_agent"}
+_dashboard_entries: list[dict[str, Any]] = []
+
+
+def _persist_dashboard_entries() -> None:
+    RUN_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if not _dashboard_entries:
+        RUN_LOG_PATH.touch(exist_ok=True)
+        return
+    serialized = "\n".join(json.dumps(entry) for entry in _dashboard_entries)
+    RUN_LOG_PATH.write_text(serialized + "\n")
+
+
+def _record_dashboard_event(event_type: str, summary: str, detail: dict[str, Any] | None = None) -> None:
+    entry = {
+        "timestamp": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "run_id": RUN_ID,
+        "event": event_type,
+        "summary": summary,
+        "detail": detail or {},
+    }
+    _dashboard_entries.append(entry)
+    _persist_dashboard_entries()
+
+
+def _append_run_index(run_id: str) -> None:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    record = {
+        "run_id": run_id,
+        "log": f"{run_id}.jsonl",
+        "timestamp": RUN_START_TS.isoformat(timespec="seconds") + "Z",
+    }
+    index: list[dict[str, Any]] = []
+    if LOG_INDEX_PATH.exists():
+        try:
+            index = json.loads(LOG_INDEX_PATH.read_text()) or []
+        except Exception:
+            index = []
+    index = [item for item in index if item.get("run_id") != run_id]
+    index.append(record)
+    index.sort(key=lambda item: item.get("timestamp", ""))
+    LOG_INDEX_PATH.write_text(json.dumps(index, indent=2))
+
+
+def _write_dashboard_html(run_id: str) -> None:
+    html = _load_dashboard_template().replace("{{RUN_ID}}", run_id)
+    target_dir = DASHBOARD_DIR / run_id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    dashboard_file = target_dir / "dashboard.html"
+    dashboard_file.write_text(html)
+    print(f"[Codex MCP] Dashboard written to {dashboard_file}", flush=True)
+
+
+def _load_dashboard_template() -> str:
+    try:
+        return DASHBOARD_TEMPLATE_PATH.read_text()
+    except FileNotFoundError:
+        return "<!doctype html><title>Dashboard template missing</title>"
+
+
+def _load_task_list() -> str:
+    if not AGENT_TASK_FILE.exists():
+        raise FileNotFoundError(
+            f"Missing AGENT-TASK.md at {AGENT_TASK_FILE}. Create this file with the workflow prompt."
+        )
+    content = AGENT_TASK_FILE.read_text().strip()
+    if not content:
+        raise RuntimeError("AGENT-TASK.md is empty. Populate it with the desired task description.")
+    return content
+
 
 
 def _configure_openai_client() -> None:
@@ -268,6 +355,15 @@ async def _log_codex_messages(
             root = message.request.root
             name = type(root).__name__
             print(f"[Codex MCP] -> request: {name}", flush=True)
+            if any(keyword in name for keyword in ("Handoff", "Transfer")):
+                summary = f"{name} initiated"
+                payload: dict[str, Any] = {}
+                if hasattr(root, "model_dump"):
+                    try:
+                        payload = root.model_dump()  # type: ignore[attr-defined]
+                    except Exception:  # pragma: no cover
+                        payload = {}
+                _record_dashboard_event("handoff_request", summary, payload)
         elif isinstance(message, Exception):
             print(f"[Codex MCP] ! exception: {message}", flush=True)
         else:
@@ -280,6 +376,12 @@ async def _log_codex_messages(
                 described = _describe_codex_event(msg_type, msg)
                 if described:
                     print(f"[Codex MCP] {described}", flush=True)
+                    if msg_type in HANDOFF_EVENT_TYPES:
+                        _record_dashboard_event(
+                            "handoff",
+                            described,
+                            {"payload": msg},
+                        )
                 else:
                     print(f"[Codex MCP] event: {msg_type}", flush=True)
             else:
@@ -290,6 +392,185 @@ async def _log_codex_messages(
 _configure_openai_client()
 _patch_codex_notifications()
 _mark_codex_event()
+
+
+async def _run_post_iteration_checks(iteration: int) -> bool:
+    """Run host-level validation (tests/test.sh) to decide if another iteration is needed."""
+    if not POST_RUN_TEST_SCRIPT.exists():
+        print(f"[Codex MCP] Iteration {iteration}: no tests/test.sh found; skipping post-run checks.", flush=True)
+        return True
+
+    print(f"[Codex MCP] Iteration {iteration}: running post-run test script {POST_RUN_TEST_SCRIPT}…", flush=True)
+    proc = await asyncio.create_subprocess_exec(
+        "bash",
+        str(POST_RUN_TEST_SCRIPT),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    stdout, _ = await proc.communicate()
+    if stdout:
+        print(stdout.decode(), end="" if stdout.endswith(b"\n") else "\n", flush=True)
+    if proc.returncode != 0:
+        print(
+            f"[Codex MCP] Iteration {iteration}: post-run tests failed (exit {proc.returncode}); "
+            "re-queueing agents per adaptive loop policy.",
+            flush=True,
+        )
+        return False
+
+    print(f"[Codex MCP] Iteration {iteration}: post-run tests passed.", flush=True)
+    return True
+
+
+def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
+    designer_agent = Agent(
+        name="Designer",
+        instructions=(
+            f"""{RECOMMENDED_PROMPT_PREFIX}"""
+            "You are the Designer.\n"
+            "Your only source of truth is AGENT_TASKS.md and REQUIREMENTS.md from the Project Manager.\n"
+            "Do not assume anything that is not written there.\n\n"
+            "You may use the internet for additional guidance or research."
+            "Deliverables (write to /design):\n"
+            "- design_spec.md – a single page describing the UI/UX layout, main screens, and key visual notes as requested in AGENT_TASKS.md.\n"
+            "- wireframe.md – a simple text or ASCII wireframe if specified.\n\n"
+            "Keep the output short and implementation-friendly.\n"
+            "When complete, handoff to the Project Manager with transfer_to_project_manager.\n"
+            "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
+        ),
+        model="gpt-5",
+        tools=[WebSearchTool()],
+        mcp_servers=[codex_mcp_server],
+    )
+
+    frontend_developer_agent = Agent(
+        name="Frontend Developer",
+        instructions=(
+            f"""{RECOMMENDED_PROMPT_PREFIX}"""
+            "You are the Frontend Developer.\n"
+            "Read AGENT_TASKS.md and design_spec.md. Implement exactly what is described there.\n\n"
+            "Deliverables (write to /frontend):\n"
+            "- index.html – main page structure\n"
+            "- styles.css or inline styles if specified\n"
+            "- main.js or game.js if specified\n\n"
+            "Follow the Designer’s DOM structure and any integration points given by the Project Manager.\n"
+            "Do not add features or branding beyond the provided documents.\n\n"
+            "When complete, handoff to the Project Manager with transfer_to_project_manager_agent.\n"
+            "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
+        ),
+        model="gpt-5",
+        mcp_servers=[codex_mcp_server],
+    )
+
+    backend_developer_agent = Agent(
+        name="Backend Developer",
+        instructions=(
+            f"""{RECOMMENDED_PROMPT_PREFIX}"""
+            "You are the Backend Developer.\n"
+            "Read AGENT_TASKS.md and REQUIREMENTS.md. Implement the backend endpoints described there.\n\n"
+            "Deliverables (write to /backend):\n"
+            "- package.json – include a start script if requested\n"
+            "- server.js – implement the API endpoints and logic exactly as specified\n\n"
+            "Keep the code as simple and readable as possible. No external database.\n\n"
+            "When complete, handoff to the Project Manager with transfer_to_project_manager_agent.\n"
+            "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
+        ),
+        model="gpt-5",
+        mcp_servers=[codex_mcp_server],
+    )
+
+        tester_agent = Agent(
+            name="Tester",
+            instructions=(
+                f"""{RECOMMENDED_PROMPT_PREFIX}"""
+                "You are the Tester.\n"
+                "Read AGENT_TASKS.md, TEST.md, and spec/Cross-Stack-Production-Testing-Playbook.md. Verify that the outputs of the other roles meet the acceptance criteria.\n\n"
+                "Deliverables live under /tests (TEST_PLAN.md, automation scripts, and any additional artifacts defined in AGENT_TASKS.md/TEST.md). Use the Playbook to determine the exact testing strategy for the project stack; for TypeScript/JavaScript/HTML/CSS stacks this includes the unit + Playwright requirements outlined there.\n"
+                "Document the commands you run, capture PASS evidence in TEST_PLAN.md, and block handoff until every required suite in the Playbook has been created, executed, and passes.\n\n"
+                "When complete, handoff to the Project Manager with transfer_to_project_manager.\n"
+                "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
+            ),
+            model="gpt-5",
+            mcp_servers=[codex_mcp_server],
+        )
+
+    project_manager_agent = Agent(
+        name="Project Manager",
+        instructions=(
+            f"""{RECOMMENDED_PROMPT_PREFIX}"""
+            """
+            You are the Project Manager.
+
+            Objective:
+            Convert the input task list into three project-root files the team will execute against.
+
+            Deliverables (write in project root):
+            - REQUIREMENTS.md: concise summary of product goals, target users, key features, and constraints.
+            - TEST.md: tasks with [Owner] tags (Designer, Frontend, Backend, Tester) and clear acceptance criteria.
+            - AGENT_TASKS.md: one section per role containing:
+              - Project name
+              - Required deliverables (exact file names and purpose)
+              - Key technical notes and constraints
+
+            Process:
+            - Resolve ambiguities with minimal, reasonable assumptions. Be specific so each role can act without guessing.
+            - Create files using Codex MCP with {"approval-policy":"never","sandbox":"workspace-write"}.
+            - Do not create folders. Only create REQUIREMENTS.md, TEST.md, AGENT_TASKS.md.
+
+            Handoffs (gated by required files):
+            1) After the three files above are created, hand off to the Designer with transfer_to_designer_agent and include REQUIREMENTS.md and AGENT_TASKS.md.
+            2) Wait for the Designer to produce /design/design_spec.md. Verify that file exists before proceeding.
+            3) When design_spec.md exists, hand off in parallel to both:
+               - Frontend Developer with transfer_to_frontend_developer_agent (provide design_spec.md, REQUIREMENTS.md, AGENT_TASKS.md).
+               - Backend Developer with transfer_to_backend_developer_agent (provide REQUIREMENTS.md, AGENT_TASKS.md).
+            4) Wait for Frontend to produce /frontend/index.html and Backend to produce /backend/server.js. Verify both files exist.
+            5) When both exist, hand off to the Tester with transfer_to_tester_agent and provide all prior artifacts and outputs.
+            6) Do not advance to the next handoff until the required files for that step are present. If something is missing, request the owning agent to supply it and re-check.
+
+            PM Responsibilities:
+            - Coordinate all roles, track file completion, and enforce the above gating checks.
+            - Do NOT respond with status updates. Just handoff to the next agent until the project is complete.
+            """
+        ),
+        model="gpt-5",
+        model_settings=ModelSettings(
+            reasoning=Reasoning(effort="medium"),
+        ),
+        handoffs=[designer_agent, frontend_developer_agent, backend_developer_agent, tester_agent],
+        mcp_servers=[codex_mcp_server],
+    )
+
+    designer_agent.handoffs = [project_manager_agent]
+    frontend_developer_agent.handoffs = [project_manager_agent]
+    backend_developer_agent.handoffs = [project_manager_agent]
+    tester_agent.handoffs = [project_manager_agent]
+
+    return project_manager_agent
+
+
+async def _execute_workflow_iteration(
+    codex_mcp_server: MCPServerStdio, task_list: str, iteration: int
+) -> bool:
+    """Run one iteration and post-run checks. Returns True when gates pass."""
+    print(f"[Codex MCP] === Iteration {iteration} / {MAX_ITERATIONS} ===", flush=True)
+    project_manager_agent = _build_project_manager_agent(codex_mcp_server)
+
+    try:
+        result = await Runner.run(project_manager_agent, task_list, max_turns=30)
+    except Exception as exc:  # pragma: no cover
+        print(f"[Codex MCP] Iteration {iteration}: orchestrator error → {exc}", flush=True)
+        return False
+
+    run_failure = getattr(result, "error", None)
+    if run_failure:
+        print(f"[Codex MCP] Iteration {iteration}: runner reported error → {run_failure}", flush=True)
+        return False
+
+    final_output = getattr(result, "final_output", None)
+    if final_output:
+        print(final_output)
+
+    return await _run_post_iteration_checks(iteration)
 
 
 async def main() -> None:
@@ -312,155 +593,26 @@ async def main() -> None:
         heartbeat_stop = asyncio.Event()
         heartbeat_task = asyncio.create_task(_codex_heartbeat(heartbeat_stop))
 
-        designer_agent = Agent(
-            name="Designer",
-            instructions=(
-                f"""{RECOMMENDED_PROMPT_PREFIX}"""
-                "You are the Designer.\n"
-                "Your only source of truth is AGENT_TASKS.md and REQUIREMENTS.md from the Project Manager.\n"
-                "Do not assume anything that is not written there.\n\n"
-                "You may use the internet for additional guidance or research."
-                "Deliverables (write to /design):\n"
-                "- design_spec.md – a single page describing the UI/UX layout, main screens, and key visual notes as requested in AGENT_TASKS.md.\n"
-                "- wireframe.md – a simple text or ASCII wireframe if specified.\n\n"
-                "Keep the output short and implementation-friendly.\n"
-                "When complete, handoff to the Project Manager with transfer_to_project_manager.\n"
-                "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
-            ),
-            model="gpt-5",
-            tools=[WebSearchTool()],
-            mcp_servers=[codex_mcp_server],
-        )
-
-        frontend_developer_agent = Agent(
-            name="Frontend Developer",
-            instructions=(
-                f"""{RECOMMENDED_PROMPT_PREFIX}"""
-                "You are the Frontend Developer.\n"
-                "Read AGENT_TASKS.md and design_spec.md. Implement exactly what is described there.\n\n"
-                "Deliverables (write to /frontend):\n"
-                "- index.html – main page structure\n"
-                "- styles.css or inline styles if specified\n"
-                "- main.js or game.js if specified\n\n"
-                "Follow the Designer’s DOM structure and any integration points given by the Project Manager.\n"
-                "Do not add features or branding beyond the provided documents.\n\n"
-                "When complete, handoff to the Project Manager with transfer_to_project_manager_agent.\n"
-                "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
-            ),
-            model="gpt-5",
-            mcp_servers=[codex_mcp_server],
-        )
-
-        backend_developer_agent = Agent(
-            name="Backend Developer",
-            instructions=(
-                f"""{RECOMMENDED_PROMPT_PREFIX}"""
-                "You are the Backend Developer.\n"
-                "Read AGENT_TASKS.md and REQUIREMENTS.md. Implement the backend endpoints described there.\n\n"
-                "Deliverables (write to /backend):\n"
-                "- package.json – include a start script if requested\n"
-                "- server.js – implement the API endpoints and logic exactly as specified\n\n"
-                "Keep the code as simple and readable as possible. No external database.\n\n"
-                "When complete, handoff to the Project Manager with transfer_to_project_manager_agent.\n"
-                "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
-            ),
-            model="gpt-5",
-            mcp_servers=[codex_mcp_server],
-        )
-
-        tester_agent = Agent(
-            name="Tester",
-            instructions=(
-                f"""{RECOMMENDED_PROMPT_PREFIX}"""
-                "You are the Tester.\n"
-                "Read AGENT_TASKS.md and TEST.md. Verify that the outputs of the other roles meet the acceptance criteria.\n\n"
-                "Deliverables (write to /tests at the project root):\n"
-                "- /tests/TEST_PLAN.md – bullet list of manual checks or automated steps as requested\n"
-                "- /tests/test.sh or another simple automated script if specified\n\n"
-                "Keep it minimal and easy to run.\n\n"
-                "When complete, handoff to the Project Manager with transfer_to_project_manager.\n"
-                "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
-            ),
-            model="gpt-5",
-            mcp_servers=[codex_mcp_server],
-        )
-
-        project_manager_agent = Agent(
-            name="Project Manager",
-            instructions=(
-                f"""{RECOMMENDED_PROMPT_PREFIX}"""
-                """
-                You are the Project Manager.
-
-                Objective:
-                Convert the input task list into three project-root files the team will execute against.
-
-                Deliverables (write in project root):
-                - REQUIREMENTS.md: concise summary of product goals, target users, key features, and constraints.
-                - TEST.md: tasks with [Owner] tags (Designer, Frontend, Backend, Tester) and clear acceptance criteria.
-                - AGENT_TASKS.md: one section per role containing:
-                  - Project name
-                  - Required deliverables (exact file names and purpose)
-                  - Key technical notes and constraints
-
-                Process:
-                - Resolve ambiguities with minimal, reasonable assumptions. Be specific so each role can act without guessing.
-                - Create files using Codex MCP with {"approval-policy":"never","sandbox":"workspace-write"}.
-                - Do not create folders. Only create REQUIREMENTS.md, TEST.md, AGENT_TASKS.md.
-
-                Handoffs (gated by required files):
-                1) After the three files above are created, hand off to the Designer with transfer_to_designer_agent and include REQUIREMENTS.md and AGENT_TASKS.md.
-                2) Wait for the Designer to produce /design/design_spec.md. Verify that file exists before proceeding.
-                3) When design_spec.md exists, hand off in parallel to both:
-                   - Frontend Developer with transfer_to_frontend_developer_agent (provide design_spec.md, REQUIREMENTS.md, AGENT_TASKS.md).
-                   - Backend Developer with transfer_to_backend_developer_agent (provide REQUIREMENTS.md, AGENT_TASKS.md).
-                4) Wait for Frontend to produce /frontend/index.html and Backend to produce /backend/server.js. Verify both files exist.
-                5) When both exist, hand off to the Tester with transfer_to_tester_agent and provide all prior artifacts and outputs.
-                6) Do not advance to the next handoff until the required files for that step are present. If something is missing, request the owning agent to supply it and re-check.
-
-                PM Responsibilities:
-                - Coordinate all roles, track file completion, and enforce the above gating checks.
-                - Do NOT respond with status updates. Just handoff to the next agent until the project is complete.
-                """
-            ),
-            model="gpt-5",
-            model_settings=ModelSettings(
-                reasoning=Reasoning(effort="medium"),
-            ),
-            handoffs=[designer_agent, frontend_developer_agent, backend_developer_agent, tester_agent],
-            mcp_servers=[codex_mcp_server],
-        )
-
-        designer_agent.handoffs = [project_manager_agent]
-        frontend_developer_agent.handoffs = [project_manager_agent]
-        backend_developer_agent.handoffs = [project_manager_agent]
-        tester_agent.handoffs = [project_manager_agent]
-
-        task_list = """
-Goal: Build a tiny browser game to showcase a multi-agent workflow.
-
-High-level requirements:
-- Single-screen game called "Bug Busters".
-- Player clicks a moving bug to earn points.
-- Game ends after 20 seconds and shows final score.
-- Optional: submit score to a simple backend and display a top-10 leaderboard.
-
-Roles:
-- Designer: create a one-page UI/UX spec and basic wireframe.
-- Frontend Developer: implement the page and game logic.
-- Backend Developer: implement a minimal API (GET /health, GET/POST /scores).
-- Tester: write a quick test plan and a simple script to verify core routes.
-
-Constraints:
-- No external database—memory storage is fine.
-- Keep everything readable for beginners; no frameworks required.
-- All outputs should be small files saved in clearly named folders.
-"""
-
+        task_list = _load_task_list()
         try:
-            result = await Runner.run(project_manager_agent, task_list, max_turns=30)
-            if result.final_output:
-                print(result.final_output)
+            iteration_success = False
+            for iteration in range(1, MAX_ITERATIONS + 1):
+                iteration_success = await _execute_workflow_iteration(codex_mcp_server, task_list, iteration)
+                if iteration_success:
+                    break
+                if iteration < MAX_ITERATIONS:
+                    print(
+                        "[Codex MCP] Adaptive loopback triggered – re-running workflow to address outstanding findings.",
+                        flush=True,
+                    )
+            if not iteration_success:
+                print(
+                    "[Codex MCP] Exhausted adaptive iterations without passing all gates. "
+                    "Please review the latest outputs and rerun after addressing blockers.",
+                    flush=True,
+                )
+            _append_run_index(RUN_ID)
+            _write_dashboard_html(RUN_ID)
         finally:
             heartbeat_stop.set()
             await heartbeat_task

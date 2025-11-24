@@ -32,8 +32,9 @@ python agent-system/codex_mcp.py
 
 ### One-time Setup
 
-1. Clone this repo and create a virtual environment:
+1. Clone this repo, `cd agent-system`, and create a virtual environment scoped to the submodule directory:
    ```bash
+   cd agent-system
    python -m venv .venv
    source .venv/bin/activate
    pip install --upgrade pip
@@ -68,7 +69,8 @@ python agent-system/codex_mcp.py
 
 ### Running the Agents
 
-1. Activate the virtual environment (`source .venv/bin/activate`).
+0. In the project root, create `AGENT-TASK.md` containing the high-level task description (this file is required; the orchestration run will read it as the user prompt).
+1. Activate the virtual environment (`source agent-system/.venv/bin/activate` from the repo root, or `cd agent-system && source .venv/bin/activate`).
 2. From the project root, execute `python agent-system/codex_mcp.py`. The script will:
    - Load `.env`, configure the OpenAI SDK to hit the proxy, and disable tracing.
    - Patch the MCP schema so Codex’s custom `codex/event` notifications are accepted.

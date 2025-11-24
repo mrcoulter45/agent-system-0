@@ -12,6 +12,8 @@ confluence-info.md
 /storybook-static
 # Only exists if Bazel was run
 /bazel-out
+**__pycache__
+**.pyc
 
 # dependencies
 /node_modules

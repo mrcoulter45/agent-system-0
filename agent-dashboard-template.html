@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agent Dashboard</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #0f172a;
+        --panel: #1e293b;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --border: rgba(148, 163, 184, 0.2);
+      }
+      body {
+        font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+        margin: 0;
+        background: radial-gradient(circle at top, rgba(56, 189, 248, 0.12), transparent 50%), #020617;
+        color: var(--text);
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+      header {
+        padding: 2.5rem 5vw 1rem;
+      }
+      h1 {
+        margin: 0;
+        font-size: clamp(1.8rem, 3vw, 2.6rem);
+        letter-spacing: -0.02em;
+      }
+      p.subtitle {
+        color: var(--muted);
+        margin-top: 0.75rem;
+      }
+      main {
+        flex: 1;
+        padding: 0 5vw 3rem;
+        display: grid;
+        grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
+        gap: 2rem;
+      }
+      @media (max-width: 960px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      .panel {
+        background: rgba(15, 23, 42, 0.75);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 1.5rem;
+        box-shadow: 0 30px 60px rgba(2, 6, 23, 0.5);
+        backdrop-filter: blur(18px);
+      }
+      .panel h2 {
+        margin-top: 0;
+        font-size: 1.1rem;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      button {
+        all: unset;
+        border-radius: 999px;
+        padding: 0.65rem 1.4rem;
+        background: linear-gradient(120deg, #38bdf8, #818cf8);
+        color: #0f172a;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        margin-bottom: 1rem;
+        transition: opacity 0.2s ease, transform 0.2s ease;
+      }
+      button:hover {
+        opacity: 0.85;
+        transform: translateY(-1px);
+      }
+      .tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin-bottom: 1rem;
+      }
+      .tabs button {
+        background: rgba(56, 189, 248, 0.1);
+        color: var(--text);
+        border: 1px solid rgba(56, 189, 248, 0.3);
+      }
+      .tabs button.active {
+        background: linear-gradient(120deg, #38bdf8, #818cf8);
+        color: #0f172a;
+      }
+      .timeline {
+        display: flex;
+        flex-direction: column;
+        gap: 1.2rem;
+      }
+      .entry {
+        border-left: 3px solid var(--accent);
+        padding-left: 1rem;
+        position: relative;
+      }
+      .entry::before {
+        content: "";
+        position: absolute;
+        left: -8px;
+        top: 0.5rem;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: var(--accent);
+        box-shadow: 0 0 12px rgba(56, 189, 248, 0.6);
+      }
+      .entry h3 {
+        margin: 0;
+        font-size: 1rem;
+      }
+      .entry time {
+        font-size: 0.85rem;
+        color: var(--muted);
+      }
+      .entry pre {
+        white-space: pre-wrap;
+        word-break: break-word;
+        background: rgba(15, 23, 42, 0.6);
+        border-radius: 12px;
+        padding: 0.75rem;
+        border: 1px solid rgba(148, 163, 184, 0.1);
+        margin: 0.75rem 0 0;
+        font-size: 0.85rem;
+      }
+      .empty-state {
+        color: var(--muted);
+        font-style: italic;
+      }
+      footer {
+        text-align: center;
+        padding: 1.5rem 0;
+        color: var(--muted);
+        font-size: 0.85rem;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Agent Dashboard</h1>
+      <p class="subtitle">Visual timeline of agent handoffs and execution summaries.</p>
+    </header>
+    <main>
+      <section class="panel">
+        <h2>Log Tools</h2>
+        <button id="copyLog">📋 Copy log file</button>
+        <div id="meta"></div>
+        <div>
+          <h3 style="text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.85rem; color: var(--muted); margin-top: 1rem;">Runs</h3>
+          <div class="tabs" id="runTabs"></div>
+        </div>
+      </section>
+      <section class="panel">
+        <h2>Workflow Timeline</h2>
+        <div id="timeline" class="timeline">
+          <p class="empty-state">Waiting for log data…</p>
+        </div>
+      </section>
+    </main>
+    <footer>Logs: ./.agent/logs • Dashboard Run: {{RUN_ID}}</footer>
+    <script>
+      const LOG_BASE = "../../logs/";
+      const INDEX_PATH = "../../logs/index.json";
+      let currentRunId = "{{RUN_ID}}";
+
+      async function fetchText(path) {
+        const response = await fetch(path + "?cb=" + Date.now());
+        if (!response.ok) throw new Error("Unable to load " + path);
+        return response.text();
+      }
+
+      async function loadRuns() {
+        try {
+          const text = await fetchText(INDEX_PATH);
+          const runs = JSON.parse(text);
+          renderRunTabs(runs);
+          if (!runs.find((run) => run.run_id === currentRunId) && runs.length) {
+            currentRunId = runs[runs.length - 1].run_id;
+          }
+          if (currentRunId) {
+            await loadLog(currentRunId);
+          }
+        } catch (err) {
+          console.warn(err);
+          renderRunTabs([]);
+        }
+      }
+
+      function renderRunTabs(runs) {
+        const tabs = document.getElementById("runTabs");
+        tabs.innerHTML = "";
+        if (!runs.length) {
+          tabs.innerHTML = '<p class="empty-state">No runs yet.</p>';
+          return;
+        }
+        runs.forEach((run) => {
+          const button = document.createElement("button");
+          button.textContent = run.run_id;
+          if (run.run_id === currentRunId) button.classList.add("active");
+          button.addEventListener("click", async () => {
+            currentRunId = run.run_id;
+            document.querySelectorAll(".tabs button").forEach((el) => el.classList.remove("active"));
+            button.classList.add("active");
+            await loadLog(currentRunId);
+          });
+          tabs.appendChild(button);
+        });
+      }
+
+      async function loadLog(runId) {
+        try {
+          const text = await fetchText(LOG_BASE + runId + ".jsonl");
+          const lines = text
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean);
+          const entries = lines.map((line) => JSON.parse(line));
+          renderTimeline(entries, runId);
+        } catch (err) {
+          console.error(err);
+        }
+      }
+
+      function renderTimeline(entries, runId) {
+        const timeline = document.getElementById("timeline");
+        const meta = document.getElementById("meta");
+        timeline.innerHTML = "";
+
+        meta.innerHTML = `<p><strong>Active Run:</strong> ${runId}</p><p><strong>Events:</strong> ${entries.length}</p>`;
+
+        if (!entries.length) {
+          timeline.innerHTML = '<p class="empty-state">No events recorded yet.</p>';
+          return;
+        }
+
+        entries.forEach((entry) => {
+          const block = document.createElement("article");
+          block.className = "entry";
+          block.innerHTML = `
+            <h3>${entry.event.replace(/_/g, " ").toUpperCase()}</h3>
+            <time>${entry.timestamp}</time>
+            <p>${entry.summary}</p>
+            ${
+              entry.detail && Object.keys(entry.detail).length
+                ? `<pre>${JSON.stringify(entry.detail, null, 2)}</pre>`
+                : ""
+            }
+          `;
+          timeline.appendChild(block);
+        });
+      }
+
+      document.getElementById("copyLog").addEventListener("click", async () => {
+        if (!currentRunId) return;
+        try {
+          const text = await fetchText(LOG_BASE + currentRunId + ".jsonl");
+          await navigator.clipboard.writeText(text);
+          const button = document.getElementById("copyLog");
+          const original = button.textContent;
+          button.textContent = "✅ Copied!";
+          setTimeout(() => (button.textContent = original), 1500);
+        } catch (err) {
+          alert("Unable to copy log file: " + err.message);
+        }
+      });
+
+      loadRuns();
+      setInterval(loadRuns, 5000);
+    </script>
+  </body>
+</html>
