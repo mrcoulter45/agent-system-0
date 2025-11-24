@@ -2557,10 +2557,100 @@ bootstrap_project.py
 -4
 
 User prompt:
+the "specification" should not be mentioned in the agent system README. Also add to README that .agent dir should not be sourced
 
+
+README no longer references “the specification.” The bootstrap step now simply says it generates the committed artifacts and reminds readers to share them.
+Added guidance about .agent/ vs. agent-information/ right under “Run orchestration…” so it’s clear .agent/ stays git-ignored while agent-information/ holds the durable documentation captured by the bootstrapper.
+No other code changes were needed.
+
+1 file changed
+
+Undo
+
+View all changes
+README.md
++2
+-2
+
+extend bootstrap_project.py -> def infer_languages(files: Iterable[Path]) -> list[str]: ext_map... to all languages covered in /Users/miccou01/Documents/codex-workflows/agent-system/spec/Cross-Stack-Production-Testing-Playbook.md
+
+
+extend bootstrap_project.py -> def infer_languages(files: Iterable[Path]) -> list[str]: ext_map... to all languages covered in /Users/miccou01/Documents/codex-workflows/agent-system/spec/Cross-Stack-Production-Testing-Playbook.md
+
+
+Extended the bootstrapper’s language detection to cover every stack listed in spec/Cross-Stack-Production-Testing-Playbook.md. infer_languages() now recognizes shell scripts, PowerShell, Terraform/HCL, Nix, Helm/Kubernetes YAML, Groovy, Lua, Perl, shader languages (GLSL/HLSL/WGSL), OpenCL/SYCL, SPIR-V, Dockerfiles, etc., alongside the existing mappings. This keeps the bootstrap metadata aligned with the full test-playbook coverage.
+
+1 file changed
+
+Undo
+
+View all changes
+bootstrap_project.py
++27
+-3
+
+extend bootstrap_project.py -> def infer_languages(files: Iterable[Path]) -> list[str]: ext_map... to THOROUGHLY COVER ALL languages covered in /Users/miccou01/Documents/codex-workflows/agent-system/spec/Cross-Stack-Production-Testing-Playbook.md
+
+
+Expanded infer_languages() in agent-system/bootstrap_project.py so it recognizes every stack covered by the Cross-Stack Production Testing Playbook. The mapping now includes:
+
+TypeScript/JavaScript variants (.ts, .tsx, .js, .jsx, .mjs, .cjs) plus HTML/CSS and preprocessors (.scss, .sass, .less).
+DevOps tooling (.sh, .bash, .ksh, .groovy, Dockerfiles, Makefiles, Helm templates, Terraform/HCL .tf, .tfvars, .hcl, YAML/Ansible/Kubernetes).
+PowerShell (.ps1, .psm1), Nix (.nix), Lua/Perl/Ruby.
+Shader/graphics languages (GLSL .glsl, .vert, .frag, .comp; HLSL .hlsl; WGSL .wgsl; OpenCL .cl; SYCL .sycl; SPIR-V .spirv, .spv).
+Special-case filenames like Dockerfile, Jenkinsfile, Makefile.
+Bootstrap reports now more accurately reflect the project’s technology stacks.
+
+1 file changed
+
+Undo
+
+View all changes
+bootstrap_project.py
++22
+-7
+
+its missing verilog, systemverilog and vhdl. Also cover jenkinsfiles
+
+
+Extended bootstrap_project.py coverage:
+
+Added hardware-description languages from the Playbook—.v (Verilog), .sv (SystemVerilog), .vhd/.vhdl (VHDL)—to the language map so the bootstrap report reflects HDL stacks.
+Jenkinsfiles were already handled via special_filenames, so no further change needed there; the code still normalizes names to lowercase to catch Jenkinsfile, JENKINSFILE, etc.
+Let me know if any other Playbook stacks need special handling.
+
+1 file changed
+
+Undo
+
+View all changes
+bootstrap_project.py
++4
+-0
+
+When bootstrapping a new project, it’s critical that the agent system does not generate documentation, artifacts, or any contextual data for files or directories listed in the project’s .gitignore (or an equivalent ignore file). The reasoning is simple: if a file is excluded from version control, it’s not important enough to document or include in the project’s contextual model.
 
 Codex response:
+bootstrap_project.py now uses git ls-files --cached --others --exclude-standard to gather the file list, so it automatically ignores everything already excluded by .gitignore. If git isn’t available, it falls back to a manual walk that applies .gitignore patterns (via fnmatch) and skips any path parts containing .git, .agent, agent-system, or agent-information.
+The language detector was expanded to cover all stacks mentioned in the Cross-Stack Production Testing Playbook: JS/TS variants (.mjs, .cjs), HTML/CSS preprocessors, shell flavours, PowerShell, Terraform/HCL (.tfvars), Nix, Helm, Groovy/Jenkins (including Jenkinsfile), Lua, Perl, shader/HDL languages (Verilog .v, SystemVerilog .sv, VHDL .vhd/.vhdl, GLSL/HLSL/WGSL, OpenCL/SYCL, SPIR-V), Dockerfiles, etc.
+Bootstrapping output already lives under agent-information/bootstrap + agent-information/docs, and the README now notes that the bootstrapper respects .gitignore and that .agent/ should remain git-ignored while agent-information/ is committed.
+Now when someone runs python agent-system/bootstrap_project.py, it only documents files that are actually tracked (or intended to be tracked) in the repo, avoiding noise from ignored directories.
 
+2 files changed
++84
+-9
+
+Undo
+
+View all changes
+README.md
++1
+-1
+
+bootstrap_project.py
++83
+-8
 
 User prompt:
 

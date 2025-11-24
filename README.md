@@ -70,7 +70,7 @@ python agent-system/codex_mcp.py
 ### Running the Agents
 
 0. In the project root, create `AGENT-TASK.md` containing the high-level task description (this file is required; the orchestration run will read it as the user prompt).
-1. Run the bootstrapper once to capture project metadata (required for fast context loading):
+1. Run the bootstrapper once to capture project metadata (required for fast context loading). It automatically respects `.gitignore`, so only files tracked (or intended for source control) are documented:
    ```bash
    python agent-system/bootstrap_project.py
    ```

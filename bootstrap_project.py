@@ -17,13 +17,15 @@ spec/Autonomous-Agent-System-Specification.md:
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
+import subprocess
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Sequence
 
 
 def detect_repo_root(script_path: Path) -> Path:
@@ -32,23 +34,106 @@ def detect_repo_root(script_path: Path) -> Path:
     return agent_system_dir.parent
 
 
+def _list_files_via_git(root: Path) -> list[Path] | None:
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            cwd=root,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+    entries = result.stdout.decode("utf-8", errors="ignore").split("\0")
+    paths = []
+    for rel in entries:
+        if not rel:
+            continue
+        paths.append(root / rel)
+    return paths
+
+
+def _load_ignore_patterns(root: Path) -> list[str]:
+    path = root / ".gitignore"
+    if not path.exists():
+        return []
+    patterns = []
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        patterns.append(line)
+    return patterns
+
+
+def _is_ignored(rel_path: Path, patterns: Sequence[str]) -> bool:
+    rel_str = rel_path.as_posix()
+    parts = rel_path.parts
+    for pattern in patterns:
+        if pattern.startswith("!"):
+            continue  # unsupported negation
+        normalized = pattern.lstrip("/")
+        is_dir_pattern = normalized.endswith("/")
+        normalized = normalized.rstrip("/")
+        if "/" in normalized or pattern.startswith("/"):
+            target = rel_str
+        else:
+            target = parts[-1]
+        if fnmatch.fnmatch(target, normalized):
+            if not is_dir_pattern or normalized in rel_str:
+                return True
+        elif "/" not in normalized and target is parts[-1]:
+            if "*" not in normalized and "?" not in normalized and normalized in parts:
+                return True
+    return False
+
+
 def list_project_files(root: Path, max_files: int = 2000) -> list[Path]:
-    files: list[Path] = []
-    for path in root.rglob("*"):
-        if path.is_file() and ".agent" not in path.parts and ".git" not in path.parts:
+    files: list[Path]
+    git_files = _list_files_via_git(root)
+    if git_files is not None:
+        files = git_files
+    else:
+        patterns = _load_ignore_patterns(root)
+        files = []
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(root)
+            if ".git" in rel.parts or ".agent" in rel.parts:
+                continue
+            if _is_ignored(rel, patterns):
+                continue
             files.append(path)
-            if len(files) >= max_files:
-                break
-    return files
+    filtered: list[Path] = []
+    for path in files:
+        rel = path.relative_to(root)
+        if any(part in {"agent-system", "agent-information", ".agent", ".git"} for part in rel.parts):
+            continue
+        filtered.append(path)
+        if len(filtered) >= max_files:
+            break
+    return filtered
 
 
 def infer_languages(files: Iterable[Path]) -> list[str]:
     ext_map = {
         ".py": "Python",
         ".ts": "TypeScript",
-        ".js": "JavaScript",
         ".tsx": "TypeScript",
+        ".js": "JavaScript",
         ".jsx": "JavaScript",
+        ".mjs": "JavaScript",
+        ".cjs": "JavaScript",
+        ".html": "HTML",
+        ".htm": "HTML",
+        ".css": "CSS",
+        ".scss": "SCSS / Sass",
+        ".sass": "SCSS / Sass",
+        ".less": "Less CSS",
+        ".md": "Markdown",
+        ".json": "JSON",
         ".java": "Java",
         ".go": "Go",
         ".rs": "Rust",
@@ -56,17 +141,50 @@ def infer_languages(files: Iterable[Path]) -> list[str]:
         ".php": "PHP",
         ".cs": "C#",
         ".cpp": "C++",
+        ".cxx": "C++",
+        ".cc": "C++",
         ".c": "C",
-        ".html": "HTML",
-        ".css": "CSS",
-        ".md": "Markdown",
-        ".json": "JSON",
-        ".yaml": "YAML",
-        ".yml": "YAML",
+        ".yaml": "YAML / Ansible / Kubernetes",
+        ".yml": "YAML / Ansible / Kubernetes",
+        ".sh": "Shell",
+        ".bash": "Shell",
+        ".ksh": "Shell",
+        ".zsh": "Shell",
+        ".ps1": "PowerShell",
+        ".psm1": "PowerShell",
+        ".tf": "Terraform / HCL",
+        ".tfvars": "Terraform / HCL",
+        ".hcl": "Terraform / HCL",
+        ".nix": "Nix",
+        ".tpl": "Helm",
+        ".groovy": "Groovy / Jenkins",
+        ".lua": "Lua",
+        ".pl": "Perl",
+        ".pm": "Perl",
+        ".v": "Verilog",
+        ".sv": "SystemVerilog",
+        ".vhd": "VHDL",
+        ".vhdl": "VHDL",
+        ".wgsl": "WGSL",
+        ".glsl": "GLSL",
+        ".vert": "GLSL",
+        ".frag": "GLSL",
+        ".comp": "GLSL",
+        ".hlsl": "HLSL",
+        ".cl": "OpenCL C",
+        ".sycl": "SYCL",
+        ".spirv": "SPIR-V",
+        ".spv": "SPIR-V",
+        ".dockerfile": "Dockerfile",
+    }
+    special_filenames = {
+        "dockerfile": "Dockerfile",
+        "jenkinsfile": "Jenkinsfile / Groovy",
+        "makefile": "Makefile",
     }
     counts: Counter[str] = Counter()
     for path in files:
-        lang = ext_map.get(path.suffix.lower())
+        lang = ext_map.get(path.suffix.lower()) or special_filenames.get(path.name.lower())
         if lang:
             counts[lang] += 1
     return [lang for lang, _ in counts.most_common()]
