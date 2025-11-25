@@ -3019,31 +3019,78 @@ Not always. Codex only sees a textual task plus whatever files it decides to rea
 Regarding tests/test.sh and tests/package.json: the agent system is explicitly project-agnostic, so it must inspect the host project to learn what dependencies to enforce. Those files are how the spec told us to discover required commands (e.g., node, npm, playwright). We don’t assume they exist; we probe them if they’re present, parse out any NEEDED_CMDS or Playwright hints, and write those commands to .agent/system_requirements.json. If a project uses different paths or scripts, the checks simply skip the missing files and keep going. It’s not dangerous—it’s the deliberate mechanism for honoring whatever tooling the current repo defines.
 
 User prompt:
-
-
-Codex response:
-
-
-User prompt:
-
+I want this agent system to be just as capable as using the standard VS Code Codex extension or Codex CLI directly—and ideally even better, thanks to the structured workflows it enforces. Do you think it’s at that level yet, or does it still have a long way to go?
 
 Codex response:
+It’s closer, but not fully interchangeable with “raw Codex” yet.
 
+What’s already on par (or better):
+
+Guaranteed launch context (root dir, managed venv, proxy config) so Codex always sees the right files and env vars.
+Structured multi-agent workflow with explicit handoffs, gating checks, dashboards, and state snapshots—something the vanilla CLI/VS Code experience doesn’t give you.
+Safety rails: bootstrap refresh, incremental prompts, layout integrity guard, auto-generated dashboards/logs, and fast-fail system requirement checks.
+Gaps still visible:
+
+LLM capability is still the same Codex engine. We haven’t added extra reasoning depth or toolchains beyond what the standard CLI offers; mostly we’ve wrapped it in process.
+Some agents still assume file conventions (e.g., tests/test.sh). If a host repo deviates a lot, you might need to extend the discovery layer.
+We don’t yet have full parity with the spec’s advanced pieces (FixPlanner loopbacks, richer knowledge catalogs, etc.), so it’s not “better than Codex” across every scenario.
+Observability is improving, but there’s no automated enforcement that every generated suite actually ran unless the script itself confirms it.
+So: it’s more disciplined than a straight Codex session and already usable, but to claim “equal or better than the standard CLI” we still need more coverage—especially around stack auto-detection, validation commands, and richer loopbacks. Think of this as a strong foundation that’s demonstrably safer for incremental work, but still evolving toward the full spec.
 
 User prompt:
-
+What are the top priorities you believe need to be implemented to make this agent system clearly exceed the capabilities of raw VS Code Codex extension or Codex CLI?
 
 Codex response:
+Next Priorities
 
+Full FixPlanner / loopback enforcement: Wire the FixPlanner + FixPlanReview + SafetyApproval path from the spec so regressions automatically trigger scoped plans, retries, and governance checks. Raw Codex leaves that discipline to the user; if we automate it, we truly add value.
+Richer knowledge/catalog integration: Hash and diff agent-information/ snapshots, lessons, and policy packs, then let MaintenanceAgent requeue planning when context drifts. That delivers durable “memory” the vanilla CLI lacks.
+Stack-aware validation orchestration: Detect frameworks (Angular, Django, etc.), auto-map lint/test/build commands, and ensure Testing/Integration agents run and gate on them (with artifact capture). Today we just run tests/test.sh; going deeper would give much stronger quality guarantees.
+Real LLM provider abstraction: Plug in configurable providers, streaming, and token-budget governance (e.g., GPT-5-Codex vs internal models) so operators can pick the best model per stage. That flexibility isn’t available in the stock CLI sessions.
+Telemetry + dashboards at scale: Stream run metrics, findings, and approval events to persistent storage (dashboards, audit logs, alerts). With trend charts and automatic anomaly detection, operators would get insights far beyond the single-run view Codex CLI offers.
+Tackle those and the framework becomes more than “Codex with scripts”—it becomes a governed, adaptive platform that consistently outperforms ad‑hoc sessions.
 
 User prompt:
-After each run of
+Wire the FixPlanner + FixPlanReview + SafetyApproval path from the spec so regressions automatically trigger scoped plans, retries, and governance checks. Raw Codex leaves that discipline to the user; if we automate it, we truly add value
 
 Codex response:
+FixPlanner Wiring
 
+agent-system/codex_mcp.py (lines 1-870) now captures the project layout, surfaces it in every agent prompt, and tracks protected directories; after each run _assert_project_layout_intact() halts if anything disappeared.
+Added structured FixPlan dataclasses plus helpers to parse/serialize JSON payloads, store artifacts under .agent/fixplans/, and format notes that get appended to the next Codex iteration.
+On any post-run regression the runner now (1) synthesizes a scoped FixPlan via a dedicated agent fed with the workflow task + failure summary, (2) validates it through FixPlanReview, and (3) escalates to SafetyApproval when risk is high or the reviewer demands it. Approved plans are persisted and the iteration is re-queued with the plan context; Safety rejection stops the run immediately.
+Auto-discovery of required commands now parses tests/test.sh/tests/package.json for NEEDED_CMDS, npm, npx, and Playwright hints so missing toolchains cause the system check to fail fast.
+Pending fix plans are injected into subsequent prompts so CodeGeneration works from reviewed instructions rather than guessing.
+Docs
+
+agent-system/README.md (lines 72-99) documents the new layout guard and dependency detection, and a fresh “Fix Planner Loopbacks” section explains how FixPlan → FixPlanReview → SafetyApproval works and where artifacts live.
+Tests: python -m py_compile agent-system/codex_mcp.py
+
+Next steps: run source agent-system/.venv/bin/activate && python agent-system/codex_mcp.py, trigger a failing test to see the FixPlan pipeline produce artifacts under .agent/fixplans/, then verify the next iteration picks up the plan context.
+
+2 files changed
++330
+-3
+
+Undo
+
+View all changes
+README.md
++6
+-0
+
+codex_mcp.py
++324
+-3
 
 User prompt:
+Run `python -m py_compile agent-system/codex_mcp.py` to verify the agent system is comiling and fix any issues
 
+Codex response:
+python -m py_compile agent-system/codex_mcp.py completed without errors—the script compiles cleanly in the managed virtual environment, so the agent system is good to run.
+
+User prompt:
+Please create a rich set of pytests that test *ALL* aspects of the agent system (test `/Users/miccou01/Documents/codex-workflows/agent-system` *ONLY*).
 
 Codex response:
 

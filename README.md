@@ -89,6 +89,12 @@ python agent-system/codex_mcp.py
    - Spawn `npx codex mcp-server` with the proxy-aware environment and stream Codex events to the terminal (look for `[Codex MCP] …` lines).
 4. Watch the live log to follow Codex’s reasoning, commands, patch applications, and final summary. When the run finishes, inspect `frontend/`, `backend`, `design`, and `tests` for updated artifacts.
 
+### Fix Planner Loopbacks
+
+- Whenever post-run checks fail (tests/test.sh or downstream agents emit regressions), the runner now captures the failure log, invokes a dedicated FixPlanner agent to propose a JSON plan, routes it through FixPlanReview, and—when risk warrants—SafetyApproval before re-queuing the workflow.  
+- Approved plans are stored under `.agent/fixplans/` and summarized back into the next Codex iteration, ensuring CodeGeneration works from a scoped, reviewed plan rather than guessing fixes.  
+- If SafetyApproval rejects a plan, the run halts immediately with the decision logged so a human can intervene.
+
 ### Adding More Work Later
 
 When you have another feature or fix to add:

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -94,6 +95,314 @@ PROJECT_CONTEXT_BLOCK = (
     "All tasks are incremental additions. Never delete or recreate existing root directories.\n\n"
 )
 
+
+@dataclass
+class FixPlanStep:
+    identifier: str
+    summary: str
+    details: str
+    targets: list[str]
+    validations: list[str]
+    risk: str
+
+
+@dataclass
+class FixPlan:
+    summary: str
+    risk: str
+    steps: list[FixPlanStep]
+
+
+@dataclass
+class FixPlanReviewReport:
+    status: str
+    comments: str
+    required_changes: list[str]
+
+
+@dataclass
+class SafetyApprovalDecision:
+    status: str
+    notes: str
+
+
+def _extract_json_payload(text: str) -> dict[str, Any]:
+    """Best-effort extraction of a JSON object from an LLM response."""
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("Empty response from agent.")
+    # Prefer fenced code blocks
+    fenced = re.findall(r"```(?:json)?\s*(\{.*?\})```", text, re.DOTALL)
+    candidates = fenced if fenced else re.findall(r"\{.*\}", text, re.DOTALL)
+    for candidate in candidates:
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+    # Final attempt: parse entire text
+    return json.loads(text)
+
+
+def _build_fix_plan(payload: dict[str, Any]) -> FixPlan:
+    steps_payload = payload.get("steps") or []
+    steps: list[FixPlanStep] = []
+    for raw in steps_payload:
+        if not isinstance(raw, dict):
+            continue
+        steps.append(
+            FixPlanStep(
+                identifier=str(raw.get("id") or raw.get("identifier") or f"step-{len(steps)+1}"),
+                summary=raw.get("summary") or raw.get("title") or "No summary provided",
+                details=raw.get("details") or raw.get("description") or "",
+                targets=[str(t) for t in (raw.get("targets") or raw.get("target_files") or [])],
+                validations=[str(v) for v in (raw.get("validations") or raw.get("validation_commands") or [])],
+                risk=(raw.get("risk") or "low").lower(),
+            )
+        )
+    if not steps:
+        raise ValueError("Fix plan contained no actionable steps.")
+    return FixPlan(
+        summary=payload.get("summary") or "No summary provided",
+        risk=(payload.get("risk") or payload.get("overall_risk") or "low").lower(),
+        steps=steps,
+    )
+
+
+def _build_review_report(payload: dict[str, Any]) -> FixPlanReviewReport:
+    return FixPlanReviewReport(
+        status=(payload.get("status") or "changes_required").lower(),
+        comments=payload.get("comments") or payload.get("notes") or "",
+        required_changes=[str(item) for item in (payload.get("required_changes") or [])],
+    )
+
+
+def _build_safety_decision(payload: dict[str, Any]) -> SafetyApprovalDecision:
+    return SafetyApprovalDecision(
+        status=(payload.get("status") or "rejected").lower(),
+        notes=payload.get("notes") or payload.get("comments") or "",
+    )
+
+
+def _summarize_failure_output(output: str, limit: int = 1500) -> str:
+    text = (output or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."
+
+
+def _format_fix_plan_note(
+    plan: FixPlan, review: FixPlanReviewReport, safety: SafetyApprovalDecision | None, failure_excerpt: str
+) -> str:
+    lines = [
+        "**Pending Fix Plan**",
+        f"Summary: {plan.summary}",
+        f"Plan risk: {plan.risk}",
+        "Steps:",
+    ]
+    for step in plan.steps:
+        targets = ", ".join(step.targets) if step.targets else "unspecified"
+        validations = ", ".join(step.validations) if step.validations else "none listed"
+        lines.append(f"- {step.identifier}: {step.summary} (targets: {targets}; validations: {validations})")
+    lines.extend(
+        [
+            f"Review status: {review.status}",
+            f"Review comments: {review.comments}" if review.comments else "Review comments: (none)",
+        ]
+    )
+    if review.required_changes:
+        lines.append(f"Required adjustments: {', '.join(review.required_changes)}")
+    if safety:
+        lines.append(f"Safety decision: {safety.status} ({safety.notes or 'no notes'})")
+    lines.append(f"Failure excerpt: {failure_excerpt}")
+    return "\n".join(lines)
+
+
+def _record_fix_plan_artifacts(
+    iteration: int,
+    plan: FixPlan,
+    review: FixPlanReviewReport,
+    safety: SafetyApprovalDecision | None,
+    failure_excerpt: str,
+) -> Path:
+    payload = {
+        "run_id": RUN_ID,
+        "iteration": iteration,
+        "generated_at": datetime.utcnow().isoformat() + "Z",
+        "failure_excerpt": failure_excerpt,
+        "plan": {
+            "summary": plan.summary,
+            "risk": plan.risk,
+            "steps": [
+                {
+                    "id": step.identifier,
+                    "summary": step.summary,
+                    "details": step.details,
+                    "targets": step.targets,
+                    "validations": step.validations,
+                    "risk": step.risk,
+                }
+                for step in plan.steps
+            ],
+        },
+        "review": {
+            "status": review.status,
+            "comments": review.comments,
+            "required_changes": review.required_changes,
+        },
+        "safety": {"status": safety.status, "notes": safety.notes} if safety else None,
+    }
+    target = _FIX_PLAN_DIR / f"{RUN_ID}-it{iteration}-fixplan.json"
+    target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return target
+
+
+def _plan_to_json(plan: FixPlan) -> str:
+    return json.dumps(
+        {
+            "summary": plan.summary,
+            "risk": plan.risk,
+            "steps": [
+                {
+                    "id": step.identifier,
+                    "summary": step.summary,
+                    "details": step.details,
+                    "targets": step.targets,
+                    "validations": step.validations,
+                    "risk": step.risk,
+                }
+                for step in plan.steps
+            ],
+        },
+        indent=2,
+    )
+
+
+def _build_fix_planner_agent() -> Agent:
+    return Agent(
+        name="FixPlanner",
+        instructions=(
+            f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
+            "You are the FixPlanner. Given the workflow task and the latest findings, "
+            "produce a JSON plan describing how to remediate the issues. Respond with JSON only.\n"
+            "Schema:\n"
+            "{\n"
+            '  "summary": string,\n'
+            '  "risk": "low" | "medium" | "high",\n'
+            '  "steps": [\n'
+            "    {\n"
+            '      "id": string,\n'
+            '      "summary": string,\n'
+            '      "details": string,\n'
+            '      "targets": string[],\n'
+            '      "validations": string[],\n'
+            '      "risk": "low" | "medium" | "high"\n'
+            "    }\n"
+            "  ]\n"
+            "}\n"
+            "Keep steps scoped and reference concrete files/tests."
+        ),
+        model="gpt-5",
+    )
+
+
+def _build_fix_plan_review_agent() -> Agent:
+    return Agent(
+        name="FixPlanReview",
+        instructions=(
+            f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
+            "You are FixPlanReview. Inspect the proposed FixPlan JSON for safety, policy, and feasibility. "
+            "Respond with JSON only: {\"status\": \"approved\"|\"changes_required\"|\"needs_safety\", "
+            "\"comments\": string, \"required_changes\": string[]}. "
+            "Use 'needs_safety' if risk is high or the plan impacts critical assets."
+        ),
+        model="gpt-5",
+    )
+
+
+def _build_safety_approval_agent() -> Agent:
+    return Agent(
+        name="SafetyApproval",
+        instructions=(
+            f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
+            "You are the SafetyApprovalAgent. Review the FixPlan and reviewer comments. "
+            "Respond with JSON only: {\"status\": \"approved\"|\"rejected\", \"notes\": string}. "
+            "Reject only when the plan poses unacceptable risk."
+        ),
+        model="gpt-5",
+    )
+
+
+async def _run_fix_planner_agent(failure_summary: str) -> FixPlan:
+    agent = _build_fix_planner_agent()
+    prompt = (
+        "### Workflow Task\n"
+        f"{_BASE_TASK_LIST}\n\n"
+        "### Latest Findings\n"
+        f"{failure_summary}\n\n"
+        "Produce the JSON FixPlan described above."
+    )
+    result = await Runner.run(agent, prompt, max_turns=6)
+    payload = _extract_json_payload(getattr(result, "final_output", "") or "")
+    return _build_fix_plan(payload)
+
+
+async def _run_fix_plan_review_agent(plan: FixPlan, failure_summary: str) -> FixPlanReviewReport:
+    agent = _build_fix_plan_review_agent()
+    plan_json = _plan_to_json(plan)
+    prompt = (
+        "### Proposed FixPlan\n"
+        f"{plan_json}\n\n"
+        "### Findings\n"
+        f"{failure_summary}\n\n"
+        "Respond with the JSON schema described above."
+    )
+    result = await Runner.run(agent, prompt, max_turns=4)
+    payload = _extract_json_payload(getattr(result, "final_output", "") or "")
+    return _build_review_report(payload)
+
+
+async def _run_safety_approval_agent(
+    plan: FixPlan, review: FixPlanReviewReport, failure_summary: str
+) -> SafetyApprovalDecision:
+    agent = _build_safety_approval_agent()
+    review_json = json.dumps(
+        {
+            "status": review.status,
+            "comments": review.comments,
+            "required_changes": review.required_changes,
+        },
+        indent=2,
+    )
+    prompt = (
+        "### Proposed FixPlan\n"
+        f"{_plan_to_json(plan)}\n\n"
+        "### Review Summary\n"
+        f"{review_json}\n\n"
+        "### Findings\n"
+        f"{failure_summary}\n\n"
+        "Respond with the JSON schema described above."
+    )
+    result = await Runner.run(agent, prompt, max_turns=4)
+    payload = _extract_json_payload(getattr(result, "final_output", "") or "")
+    return _build_safety_decision(payload)
+
+
+async def _handle_regression(iteration: int, failure_output: str) -> None:
+    summary = _summarize_failure_output(failure_output)
+    print("[Codex MCP] Regression detected; synthesizing FixPlan.", flush=True)
+    plan = await _run_fix_planner_agent(summary)
+    review = await _run_fix_plan_review_agent(plan, summary)
+    safety: SafetyApprovalDecision | None = None
+    if review.status == "needs_safety" or plan.risk == "high":
+        print("[Codex MCP] FixPlan requires SafetyApproval review.", flush=True)
+        safety = await _run_safety_approval_agent(plan, review, summary)
+        if safety.status != "approved":
+            raise RuntimeError("SafetyApprovalAgent rejected the FixPlan; resolve manually before rerunning.")
+    artifact = _record_fix_plan_artifacts(iteration, plan, review, safety, summary)
+    note = _format_fix_plan_note(plan, review, safety, summary)
+    _PENDING_FIX_PLAN_NOTES.append(note)
+    print(f"[Codex MCP] FixPlan stored at {artifact}", flush=True)
+
 MAX_ITERATIONS = int(os.getenv("AGENT_SYSTEM_MAX_ITERATIONS", "3"))
 POST_RUN_TEST_SCRIPT = Path("tests/test.sh")
 AGENT_ROOT = REPO_ROOT / ".agent"
@@ -110,6 +419,10 @@ RUN_LOG_PATH = LOG_DIR / f"{RUN_ID}.jsonl"
 LOG_INDEX_PATH = LOG_DIR / "index.json"
 HANDOFF_EVENT_TYPES = {"handoff", "handoff_request", "transfer", "handoff_summary", "transfer_to_agent"}
 _dashboard_entries: list[dict[str, Any]] = []
+_FIX_PLAN_DIR = AGENT_ROOT / "fixplans"
+_FIX_PLAN_DIR.mkdir(parents=True, exist_ok=True)
+_PENDING_FIX_PLAN_NOTES: list[str] = []
+_BASE_TASK_LIST: str = ""
 
 
 def _persist_dashboard_entries() -> None:
@@ -644,9 +957,11 @@ async def _run_post_iteration_checks(iteration: int) -> bool:
         stderr=asyncio.subprocess.STDOUT,
     )
     stdout, _ = await proc.communicate()
-    if stdout:
-        print(stdout.decode(), end="" if stdout.endswith(b"\n") else "\n", flush=True)
+    decoded_stdout = stdout.decode() if stdout else ""
+    if decoded_stdout:
+        print(decoded_stdout, end="" if decoded_stdout.endswith("\n") else "\n", flush=True)
     if proc.returncode != 0:
+        await _handle_regression(iteration, decoded_stdout or f"tests exited with code {proc.returncode}")
         print(
             f"[Codex MCP] Iteration {iteration}: post-run tests failed (exit {proc.returncode}); "
             "re-queueing agents per adaptive loop policy.",
@@ -655,6 +970,7 @@ async def _run_post_iteration_checks(iteration: int) -> bool:
         return False
 
     print(f"[Codex MCP] Iteration {iteration}: post-run tests passed.", flush=True)
+    _PENDING_FIX_PLAN_NOTES.clear()
     return True
 
 
@@ -796,9 +1112,12 @@ async def _execute_workflow_iteration(
     """Run one iteration and post-run checks. Returns True when gates pass."""
     print(f"[Codex MCP] === Iteration {iteration} / {MAX_ITERATIONS} ===", flush=True)
     project_manager_agent = _build_project_manager_agent(codex_mcp_server)
+    enriched_task_list = task_list
+    if _PENDING_FIX_PLAN_NOTES:
+        enriched_task_list += "\n\n### Pending Fix Plans\n" + "\n\n".join(_PENDING_FIX_PLAN_NOTES)
 
     try:
-        result = await Runner.run(project_manager_agent, task_list, max_turns=30)
+        result = await Runner.run(project_manager_agent, enriched_task_list, max_turns=30)
     except Exception as exc:  # pragma: no cover
         print(f"[Codex MCP] Iteration {iteration}: orchestrator error → {exc}", flush=True)
         return False
@@ -840,6 +1159,8 @@ async def main() -> None:
         heartbeat_task = asyncio.create_task(_codex_heartbeat(heartbeat_stop))
 
         task_list = _load_task_list()
+        global _BASE_TASK_LIST
+        _BASE_TASK_LIST = task_list
         try:
             iteration_success = False
             for iteration in range(1, MAX_ITERATIONS + 1):
