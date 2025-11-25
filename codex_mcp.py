@@ -2,6 +2,8 @@ import asyncio
 import asyncio.subprocess
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -18,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, RootModel
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _ORIGINAL_CWD = Path.cwd().resolve()
 _EXPECTED_VENV = REPO_ROOT / "agent-system" / ".venv"
+_LAYOUT_GUARD_SKIP = {".git", ".agent", "agent-system", "agent-information", ".env", ".DS_Store"}
 
 
 def _enforce_repo_root_execution() -> None:
@@ -28,10 +31,68 @@ def _enforce_repo_root_execution() -> None:
         )
 
 
+def _build_project_context_summary() -> str:
+    profile_path = REPO_ROOT / "agent-information" / "bootstrap" / "project_profile.json"
+    languages: list[str] = []
+    directories: list[str] = []
+    if profile_path.exists():
+        try:
+            data = json.loads(profile_path.read_text())
+            languages = data.get("languages") or []
+            directories = data.get("top_directories") or []
+        except Exception:
+            languages = []
+            directories = []
+    if not directories:
+        directories = sorted(
+            child.name
+            for child in REPO_ROOT.iterdir()
+            if child.is_dir() and child.name not in _LAYOUT_GUARD_SKIP
+        )
+    lines = [
+        f"- Languages detected: {', '.join(languages) if languages else 'unknown'}",
+        f"- Existing directories: {', '.join(directories) if directories else 'none'}",
+        "- Guardrail: modify these artifacts in place; do not rebuild or delete them.",
+    ]
+    return "\n".join(lines)
+
+
+def _discover_protected_entries() -> list[Path]:
+    entries: list[Path] = []
+    for child in REPO_ROOT.iterdir():
+        if child.name in _LAYOUT_GUARD_SKIP:
+            continue
+        entries.append(child.relative_to(REPO_ROOT))
+    return entries
+
+
+def _assert_project_layout_intact() -> None:
+    if os.getenv("AGENT_SYSTEM_ALLOW_LAYOUT_CHANGES", "").lower() in {"1", "true", "yes"}:
+        return
+    missing: list[str] = []
+    for rel_path in _PROTECTED_ENTRIES:
+        if not (REPO_ROOT / rel_path).exists():
+            missing.append(rel_path.as_posix())
+    if missing:
+        joined = ", ".join(missing)
+        raise RuntimeError(
+            "Protected project entries disappeared during the run. "
+            f"Refusing to continue because the existing codebase would be lost: {joined}. "
+            "Set AGENT_SYSTEM_ALLOW_LAYOUT_CHANGES=1 to override this guard (not recommended)."
+        )
+
+
 _enforce_repo_root_execution()
 # Ensure all agent commands run relative to the host project root, keeping
 # agent-system/ read-only and project-agnostic.
 os.chdir(REPO_ROOT)
+PROJECT_CONTEXT_SUMMARY = _build_project_context_summary()
+_PROTECTED_ENTRIES = _discover_protected_entries()
+PROJECT_CONTEXT_BLOCK = (
+    "Project context:\n"
+    f"{PROJECT_CONTEXT_SUMMARY}\n"
+    "All tasks are incremental additions. Never delete or recreate existing root directories.\n\n"
+)
 
 MAX_ITERATIONS = int(os.getenv("AGENT_SYSTEM_MAX_ITERATIONS", "3"))
 POST_RUN_TEST_SCRIPT = Path("tests/test.sh")
@@ -156,16 +217,46 @@ def _ensure_required_command(cmd: str) -> None:
         SYSTEM_REQUIREMENTS_FILE.write_text(json.dumps({"required_commands": requirements}, indent=2))
 
 
+def _parse_needed_commands_from_script(script_text: str) -> set[str]:
+    commands: set[str] = set()
+    pattern = re.compile(r"NEEDED_CMDS\s*=\s*\(([^)]*)\)", re.MULTILINE)
+    for match in pattern.finditer(script_text):
+        raw = match.group(1)
+        for token in shlex.split(raw):
+            cleaned = token.strip().strip('"\'')
+            if cleaned:
+                commands.add(cleaned)
+    return commands
+
+
 def _discover_required_commands() -> set[str]:
     discovered: set[str] = set()
     test_sh = REPO_ROOT / "tests" / "test.sh"
     if test_sh.exists():
         try:
             content = test_sh.read_text()
-            if "jq" in content:
-                discovered.add("jq")
+            discovered |= _parse_needed_commands_from_script(content)
+            lowered = content.lower()
+            if "npm" in lowered:
+                discovered.add("npm")
+            if "npx" in lowered or "playwright" in lowered:
+                discovered.add("npx")
         except OSError:
             pass
+
+    tests_pkg = REPO_ROOT / "tests" / "package.json"
+    if tests_pkg.exists():
+        try:
+            pkg_data = json.loads(tests_pkg.read_text())
+            deps = {
+                *(pkg_data.get("dependencies") or {}).keys(),
+                *(pkg_data.get("devDependencies") or {}).keys(),
+            }
+            if any("playwright" in dep for dep in deps):
+                discovered.update({"npm", "npx"})
+        except Exception:
+            discovered.update({"npm", "npx"})
+
     return discovered
 
 
@@ -571,7 +662,7 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
     designer_agent = Agent(
         name="Designer",
         instructions=(
-            f"""{RECOMMENDED_PROMPT_PREFIX}"""
+            f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
             "You are the Designer.\n"
             "Treat AGENT_TASKS.md, REQUIREMENTS.md, and the existing codebase as authoritative. "
             "Tasks in AGENT-TASK.md describe incremental additions to the current project; do not replace existing functionality."
@@ -592,7 +683,7 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
     frontend_developer_agent = Agent(
         name="Frontend Developer",
         instructions=(
-            f"""{RECOMMENDED_PROMPT_PREFIX}"""
+            f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
             "You are the Frontend Developer.\n"
             "Treat AGENT_TASKS.md, REQUIREMENTS.md, and the existing code as authoritative. "
             "New tasks describe incremental additions; extend the current implementation rather than rebuilding it."
@@ -613,7 +704,7 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
     backend_developer_agent = Agent(
         name="Backend Developer",
         instructions=(
-            f"""{RECOMMENDED_PROMPT_PREFIX}"""
+            f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
             "You are the Backend Developer.\n"
             "Treat AGENT_TASKS.md, REQUIREMENTS.md, and the current backend as authoritative; tasks in AGENT-TASK.md are incremental additions."
             "Read AGENT_TASKS.md and REQUIREMENTS.md. Implement the backend endpoints described there.\n\n"
@@ -631,12 +722,13 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
     tester_agent = Agent(
             name="Tester",
             instructions=(
-                f"""{RECOMMENDED_PROMPT_PREFIX}"""
+                f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
                 "You are the Tester.\n"
                 "Treat AGENT_TASKS.md, REQUIREMENTS.md, TEST.md, and existing artifacts as authoritative; tasks are incremental additions."
                 "Read AGENT_TASKS.md, TEST.md, and spec/Cross-Stack-Production-Testing-Playbook.md. Verify that the outputs of the other roles meet the acceptance criteria.\n\n"
                 "Deliverables live under /tests (TEST_PLAN.md, automation scripts, and any additional artifacts defined in AGENT_TASKS.md/TEST.md). Use the Playbook to determine the exact testing strategy for the project stack; for TypeScript/JavaScript/HTML/CSS stacks this includes the unit + Playwright requirements outlined there.\n"
-                "Document the commands you run, capture PASS evidence in TEST_PLAN.md, and block handoff until every required suite in the Playbook has been created, executed, and passes.\n\n"
+                "Document the commands you run, capture PASS evidence in TEST_PLAN.md, and block handoff until every required suite in the Playbook has been created, executed, and passes.\n"
+                "You have full command execution; you must install dependencies and run the suites yourself. Only when a command truly fails with 'not found' may you halt, and you must record the missing binary so the system_requirements list can be updated.\n\n"
                 "When complete, handoff to the Project Manager with transfer_to_project_manager.\n"
                 "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
             ),
@@ -647,7 +739,7 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
     project_manager_agent = Agent(
         name="Project Manager",
         instructions=(
-            f"""{RECOMMENDED_PROMPT_PREFIX}"""
+            f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
             """
             You are the Project Manager.
 
@@ -767,6 +859,7 @@ async def main() -> None:
                 )
             _append_run_index(RUN_ID)
             _write_dashboard_html(RUN_ID)
+            _assert_project_layout_intact()
         finally:
             heartbeat_stop.set()
             await heartbeat_task

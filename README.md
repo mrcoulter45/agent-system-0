@@ -72,7 +72,7 @@ python agent-system/codex_mcp.py
 > **Required invocation**  
 > Always activate the managed virtual environment (`source agent-system/.venv/bin/activate`) **and** run the workflow from the project root via `python agent-system/codex_mcp.py`. No other entrypoint or interpreter is supported. When using the Codex VS Code extension (or Codex CLI), instruct it to run exactly:  
 > `source agent-system/.venv/bin/activate && python agent-system/codex_mcp.py`  
-> Ensure your `~/.codex/config.toml` uses a generous `command_timeout_ms` (e.g., 3,600,000 ms = 1 hour) so Codex doesn’t kill long workflows.
+> Ensure your `~/.codex/config.toml` uses a generous `command_timeout_ms` (e.g., 3,600,000 ms = 1 hour) so Codex doesn’t kill long workflows. The runner snapshots the existing project layout up front and refuses to continue if any pre-existing root directory/file disappears mid-run. Set `AGENT_SYSTEM_ALLOW_LAYOUT_CHANGES=1` only when you truly intend to restructure the host project.
 
 0. In the project root, create (or update) `AGENT-TASK.md` with the incremental feature/fix you want added to the existing codebase. Each time you have new work, edit this file and rerun the workflow; the agents treat it as instructions to extend the current project rather than rebuild it.
 1. The runner automatically refreshes the bootstrap/knowledge catalog before every workflow so MaintenanceAgent always sees up-to-date context. You can still run it manually (or ask Codex to) when you want to inspect the artifacts yourself. The bootstrapper respects `.gitignore`, so only tracked/intended files are documented:
@@ -85,6 +85,7 @@ python agent-system/codex_mcp.py
 3. From the project root, execute `python agent-system/codex_mcp.py`. The script will:
    - Load `.env`, configure the OpenAI SDK to hit the proxy, and disable tracing.
    - Patch the MCP schema so Codex’s custom `codex/event` notifications are accepted.
+   - Scan tests/tooling to auto-register command requirements (e.g., `node`, `npm`, `npx`, `playwright`, `jq`) in `.agent/system_requirements.json` and fail fast if they’re missing.
    - Spawn `npx codex mcp-server` with the proxy-aware environment and stream Codex events to the terminal (look for `[Codex MCP] …` lines).
 4. Watch the live log to follow Codex’s reasoning, commands, patch applications, and final summary. When the run finishes, inspect `frontend/`, `backend`, `design`, and `tests` for updated artifacts.
 
