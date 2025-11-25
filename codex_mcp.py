@@ -3,6 +3,7 @@ import asyncio.subprocess
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -173,6 +174,31 @@ def _system_check() -> None:
             file=sys.stderr,
         )
         sys.exit(2)
+
+
+def _auto_bootstrap_if_needed() -> None:
+    """Keep the bootstrap/knowledge catalog in lockstep with the repo."""
+    flag = os.getenv("AGENT_SYSTEM_AUTO_BOOTSTRAP", "1").lower()
+    if flag in {"0", "false", "no"}:
+        print("[Codex MCP] Skipping automatic bootstrap (AGENT_SYSTEM_AUTO_BOOTSTRAP disabled).", flush=True)
+        return
+
+    bootstrap_script = Path(__file__).resolve().with_name("bootstrap_project.py")
+    if not bootstrap_script.exists():
+        print("[Codex MCP] Bootstrap script missing; skipping knowledge refresh.", flush=True)
+        return
+
+    print("[Codex MCP] Refreshing bootstrap/knowledge catalog via bootstrap_project.py...", flush=True)
+    result = subprocess.run(
+        [sys.executable, str(bootstrap_script), "--root", str(REPO_ROOT)],
+        cwd=REPO_ROOT,
+        env=os.environ.copy(),
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Project bootstrap failed. Review the output above, resolve the issue, and rerun Codex MCP."
+        )
 
 
 
@@ -653,6 +679,7 @@ async def _execute_workflow_iteration(
 
 
 async def main() -> None:
+    _auto_bootstrap_if_needed()
     _register_discovered_commands()
     _system_check()
     print("[Codex MCP] Launching MCP server…", flush=True)

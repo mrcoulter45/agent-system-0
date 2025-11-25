@@ -2851,13 +2851,37 @@ _system_check() reads that file and verifies each command exists on PATH (via sh
 So as long as you keep the requirements file up to date (bootstrap does this automatically for known dependencies), the run will fail fast instead of burning minutes only to crash at the end.
 
 User prompt:
-
+Please carefully read and review `/Users/miccou01/Documents/codex-workflows/agent-system/prompts/Agent-system-creation.md` to understand the work from my previous conversation. I’ve run out of context tokens there, so I’m continuing in this new thread. Don’t take any action yet—just get fully up to speed on the context.
 
 Codex response:
+Bootstrap Health
 
+Introduced _auto_bootstrap_if_needed() so every invocation of python agent-system/codex_mcp.py now runs bootstrap_project.py up front (unless AGENT_SYSTEM_AUTO_BOOTSTRAP=0), ensuring the knowledge catalog in agent-information/ stays synchronized and eliminating repeated maintenance_notice findings about stale bootstrap artifacts (agent-system/codex_mcp.py (lines 179-201), agent-system/codex_mcp.py (lines 681-685)).
+Refreshed the README instructions to explain the automatic bootstrap refresh, how to run it manually when you want to inspect artifacts, and how to opt-out when necessary; the “Adding More Work Later” flow now notes that the orchestrator already keeps the catalog in lockstep (agent-system/README.md (lines 72-92)).
+Tests:
+
+python -m py_compile agent-system/codex_mcp.py
+Next steps:
+
+Run python agent-system/codex_mcp.py once to confirm MaintenanceAgent no longer emits the bootstrap warning.
+If you need to skip the automatic refresh in CI, export AGENT_SYSTEM_AUTO_BOOTSTRAP=0 and refresh agent-information/ manually beforehand.
+2 files changed
++31
+-3
+
+Undo
+
+View all changes
+README.md
++4
+-3
+
+codex_mcp.py
++27
+-0
 
 User prompt:
-
+Please run the agent system to implement its next task.
 
 Codex response:
 
