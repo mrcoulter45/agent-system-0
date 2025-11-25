@@ -69,18 +69,26 @@ python agent-system/codex_mcp.py
 
 ### Running the Agents
 
-0. In the project root, create `AGENT-TASK.md` containing the high-level task description (this file is required; the orchestration run will read it as the user prompt).
-1. Run the bootstrapper once to capture project metadata (required for fast context loading). It automatically respects `.gitignore`, so only files tracked (or intended for source control) are documented:
+0. In the project root, create (or update) `AGENT-TASK.md` with the incremental feature/fix you want added to the existing codebase. Each time you have new work, edit this file and rerun the workflow; the agents treat it as instructions to extend the current project rather than rebuild it.
+1. Run the bootstrapper (or have Codex run it) once to capture project metadata (required for fast context loading). It automatically respects `.gitignore`, so only files tracked (or intended for source control) are documented:
    ```bash
    python agent-system/bootstrap_project.py
    ```
-   This generates `agent-information/bootstrap/project_profile.json`, `agent-information/bootstrap/context_index.json`, and `agent-information/docs/bootstrap-report.md`. Commit the `agent-information/` directory so all contributors share the same context snapshot.
+   This generates `agent-information/bootstrap/project_profile.json`, `agent-information/bootstrap/context_index.json`, `agent-information/docs/bootstrap-report.md`, and a mirrored tree under `agent-information/docs/source/` containing prompt files (`README.prompt.md` for directories plus `<filename>.prompt.md` for every tracked file). When you later use Codex CLI or the Codex VS Code extension, feed these prompts to generate the human-readable README files for each directory and file. Commit the entire `agent-information/` directory so all contributors share the same context snapshot.
 1. Activate the virtual environment (`source agent-system/.venv/bin/activate` from the repo root, or `cd agent-system && source .venv/bin/activate`).
 2. From the project root, execute `python agent-system/codex_mcp.py`. The script will:
    - Load `.env`, configure the OpenAI SDK to hit the proxy, and disable tracing.
    - Patch the MCP schema so Codex’s custom `codex/event` notifications are accepted.
    - Spawn `npx codex mcp-server` with the proxy-aware environment and stream Codex events to the terminal (look for `[Codex MCP] …` lines).
-3. Watch the live log to follow Codex’s reasoning, commands, patch applications, and final summary. When the run finishes, inspect `frontend/`, `backend/`, `design/`, and `tests/` for updated artifacts.
+3. Watch the live log to follow Codex’s reasoning, commands, patch applications, and final summary. When the run finishes, inspect `frontend/`, `backend`, `design`, and `tests` for updated artifacts.
+
+### Adding More Work Later
+
+When you have another feature or fix to add:
+
+1. Update `AGENT-TASK.md` with the new incremental request (leave prior files untouched—the agents will read the existing repo to understand current state).
+2. Rerun `python agent-system/bootstrap_project.py` if you want fresh context snapshots and prompt files (optional but recommended when large parts of the repo change).
+3. Run `python agent-system/codex_mcp.py` again. The Project Manager regenerates REQUIREMENTS.md / AGENT_TASKS.md / TEST.md for the new task and hands off to the other roles, treating the codebase as cumulative rather than a clean slate.
 
 ### Troubleshooting
 

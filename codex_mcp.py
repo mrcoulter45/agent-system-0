@@ -502,7 +502,8 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
         instructions=(
             f"""{RECOMMENDED_PROMPT_PREFIX}"""
             "You are the Designer.\n"
-            "Your only source of truth is AGENT_TASKS.md and REQUIREMENTS.md from the Project Manager.\n"
+            "Treat AGENT_TASKS.md, REQUIREMENTS.md, and the existing codebase as authoritative. "
+            "Tasks in AGENT-TASK.md describe incremental additions to the current project; do not replace existing functionality."
             "Do not assume anything that is not written there.\n\n"
             "You may use the internet for additional guidance or research."
             "Deliverables (write to /design):\n"
@@ -522,6 +523,8 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
         instructions=(
             f"""{RECOMMENDED_PROMPT_PREFIX}"""
             "You are the Frontend Developer.\n"
+            "Treat AGENT_TASKS.md, REQUIREMENTS.md, and the existing code as authoritative. "
+            "New tasks describe incremental additions; extend the current implementation rather than rebuilding it."
             "Read AGENT_TASKS.md and design_spec.md. Implement exactly what is described there.\n\n"
             "Deliverables (write to /frontend):\n"
             "- index.html – main page structure\n"
@@ -541,6 +544,7 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
         instructions=(
             f"""{RECOMMENDED_PROMPT_PREFIX}"""
             "You are the Backend Developer.\n"
+            "Treat AGENT_TASKS.md, REQUIREMENTS.md, and the current backend as authoritative; tasks in AGENT-TASK.md are incremental additions."
             "Read AGENT_TASKS.md and REQUIREMENTS.md. Implement the backend endpoints described there.\n\n"
             "Deliverables (write to /backend):\n"
             "- package.json – include a start script if requested\n"
@@ -558,6 +562,7 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
             instructions=(
                 f"""{RECOMMENDED_PROMPT_PREFIX}"""
                 "You are the Tester.\n"
+                "Treat AGENT_TASKS.md, REQUIREMENTS.md, TEST.md, and existing artifacts as authoritative; tasks are incremental additions."
                 "Read AGENT_TASKS.md, TEST.md, and spec/Cross-Stack-Production-Testing-Playbook.md. Verify that the outputs of the other roles meet the acceptance criteria.\n\n"
                 "Deliverables live under /tests (TEST_PLAN.md, automation scripts, and any additional artifacts defined in AGENT_TASKS.md/TEST.md). Use the Playbook to determine the exact testing strategy for the project stack; for TypeScript/JavaScript/HTML/CSS stacks this includes the unit + Playwright requirements outlined there.\n"
                 "Document the commands you run, capture PASS evidence in TEST_PLAN.md, and block handoff until every required suite in the Playbook has been created, executed, and passes.\n\n"

@@ -2653,76 +2653,202 @@ bootstrap_project.py
 -8
 
 User prompt:
-
+I wiped all the bootstrapping information from the project and reverted all recent changes so no bootstrapping/source code info exists, and the project was reverted to its original state. Please run the bootstrapping process for the project.
 
 Codex response:
+Bootstrap complete; the following artifacts were regenerated in the project root:
 
+agent-information/bootstrap/project_profile.json
+agent-information/bootstrap/context_index.json
+agent-information/docs/bootstrap-report.md
+They now capture the latest project snapshot, ready to be committed so every contributor (and the agent system) shares the same context. Let me know if you need a summary of their contents or want to customize the bootstrap process further.
 
 User prompt:
-
+Update the agent system’s bootstrapping process to generate **human-readable descriptions** of all source code files at every directory level (excluding ignored files) using LLM calls. The generated documentation should be stored in the `agent-information/` directory, with a folder structure that mirrors the host repository’s directory layout.
 
 Codex response:
+bootstrap_project.py now fully honors .gitignore (or uses git ls-files when available) so ignored/unstaged files are never scanned or documented. Artifacts continue to land in agent-information/.
+Added comprehensive language detection (JS/TS variants, CSS preprocessors, shell flavors, Terraform/HCL, Nix, Helm, Groovy/Jenkins, Lua, Perl, HDL/shader stacks, Dockerfiles, etc.) to align with every stack from the Cross-Stack Production Testing Playbook.
+Bootstrapping now calls an LLM (via the OpenAI SDK) to generate human-readable README files for each directory under agent-information/docs/source/. The code handles missing dependencies gracefully, warning the user when openai/OPENAI_API_KEY aren’t present.
+README instructions reflect the new documentation behavior, explaining that agent-information/ should be committed while .agent/ stays git-ignored, and noting the OpenAI dependency for directory summaries.
+Run python agent-system/bootstrap_project.py after installing openai and setting OPENAI_API_KEY to produce the refreshed documentation tree.
 
+2 files changed
++71
+-2
+
+Undo
+
+View all changes
+README.md
++1
+-1
+
+bootstrap_project.py
++70
+-1
 
 User prompt:
-
+run the bootstrapping process for the project
 
 Codex response:
+Bootstrap finished successfully. Since the openai Python package (and/or OPENAI_API_KEY) isn’t available, the directory-level README generation step was skipped, but all other artifacts were refreshed:
 
+agent-information/bootstrap/project_profile.json
+agent-information/bootstrap/context_index.json
+agent-information/docs/bootstrap-report.md
+Install openai (pip install openai) and set OPENAI_API_KEY if you’d like the mirrored agent-information/docs/source/**/README.md files as well; otherwise, the current snapshot is up to date.
 
 User prompt:
-
+I reverted the most recent bootstrap update as it wasn't quite right. Remove the LLM calling from the bootstrap process and corresponding info from the agent system README - I can't rely on users having the OpenAI pip package/API keys. Update the bootstrap process to where, if the user wants to bootstrap their project using Codex-CLI or the Codex VS code extension, add prompting to the bootstrapping process that Codex-CLI or the Codex VS code extension will see in order to generate the **human-readable descriptions** of all source code files at every directory level (excluding ignored files) using LLM calls. The generated documentation should be stored in the `agent-information/` directory, with a folder structure that mirrors the host repository’s directory layout.
 
 Codex response:
+Removed the direct LLM dependency from agent-system/bootstrap_project.py. The bootstrapper now only leverages tracked files (respecting .gitignore), writes the usual JSON/markdown artifacts, and produces README.prompt.md files under agent-information/docs/source/**. Each prompt includes the directory path, short file snippets, and a suggested instruction for Codex CLI/VS Code to generate the human-readable README later.
+Added write_directory_prompts() to replace the earlier OpenAI-based summarizer; stripped the _init_llm_client and related code entirely.
+Updated agent-system/README.md to explain that bootstrap now outputs prompt files (instead of synthesizing README content directly) and to remind users to feed those prompts into Codex CLI or the VS Code extension when they want the actual documentation.
+Running python agent-system/bootstrap_project.py now recreates agent-information/ with up-to-date metadata plus the prompt files, without requiring the OpenAI Python package or API keys.
 
+2 files changed
++31
+-58
+
+
+README.md
++1
+-1
+
+bootstrap_project.py
++30
+-57
 
 User prompt:
-
+update the agent system README and project bootstrapping process to generate docs for each directory AND EACH FILE
 
 Codex response:
+Bootstrapping now creates prompts for both directories and individual files, with no direct LLM dependency:
 
+bootstrap_project.py writes the usual metadata plus prompt files under agent-information/docs/source/: each directory gets a README.prompt.md, and every tracked file gets its own <filename>.prompt.md. These prompts include file snippets and instructions for running Codex CLI or the VS Code extension to generate the human-readable descriptions later.
+README was updated to explain the new artifacts: the bootstrap step now produces agent-information/... plus the mirrored prompt tree (directory + file prompts) and notes that users should feed those prompts into Codex to obtain the actual docs.
+You can rerun python agent-system/bootstrap_project.py anytime—only tracked files (respecting .gitignore) are considered, and the output lives entirely under agent-information/ ready for committing.
+
+2 files changed
++37
+-6
+
+Undo
+
+View all changes
+README.md
++1
+-1
+
+bootstrap_project.py
++36
+-5
 
 User prompt:
+There’s another issue: the `designer_agent` instructions in `codex_mcp.py` currently state, *“Your only source of truth is AGENT_TASKS.md and REQUIREMENTS.md from the Project Manager. Do not assume anything that is not written there…”*
 
+Please update this prompt—and any other similar agent prompts throughout the system—to reflect that tasks defined in `<root>/AGENT-TASK.md` should be **added to the existing project**, not replace or override it. The agent system should treat these tasks as incremental additions rather than instructions to recreate or overwrite the entire codebase.
+
+Please apply this update across the system wherever this behavior is implied.
 
 Codex response:
+Updated every agent prompt in agent-system/codex_mcp.py (Designer, Frontend, Backend, Tester) so they reference the existing codebase along with AGENT_TASKS.md/REQUIREMENTS.md and explicitly state that AGENT-TASK.md describes incremental additions. Example (Designer): “Treat AGENT_TASKS.md, REQUIREMENTS.md, and the existing codebase as authoritative. Tasks in AGENT-TASK.md describe incremental additions to the current project; do not replace existing functionality.”
+Similar language is now in the Frontend, Backend, and Tester instructions, ensuring all roles treat new tasks as additive rather than rebuilds.
+No other files needed changes; the behavior is now consistent across the system.
 
+1 file changed
+
+Undo
+
+View all changes
+codex_mcp.py
++6
+-1
 
 User prompt:
-
+Does it actually make sense to maintain both `AGENT_TASKS.md` and `REQUIREMENTS.md`? Wouldn’t it be cleaner to use a **single task file** for the agents to work from when adding to the codebase? Otherwise, those files will continually grow, even though the agents could simply reference the existing source code to understand the project’s current state. What are your thoughts on consolidating this?
 
 Codex response:
+Keeping REQUIREMENTS.md and AGENT_TASKS.md separate still makes sense:
 
+REQUIREMENTS.md acts as the stable spec—audience, goals, constraints—so every run has a consistent reference for “why” and “what” at the product level. It rarely changes once a feature is defined.
+AGENT_TASKS.md is the execution checklist for each role (“Designer: produce …”, “Frontend: update …”). It captures concrete deliverables, file paths, and technical notes for the current unit of work. It can evolve run to run without muddying the higher-level requirements.
+Conflating them into one file tends to blur the long-lived product record with the short-lived “do this next” instructions. Agents can and should read the existing source code for project state, but they still need:
+
+A stable spec they can cite (REQUIREMENTS.md).
+A per-role to-do list that encodes handoff gates, naming conventions, and environment details (AGENT_TASKS.md/TEST.md).
+Those files don’t need to “grow forever”; they get regenerated per task run, replacing old content. If you really want a single user-facing task file, you could extend AGENT-TASK.md to include both sections, but you’d still need to split it into requirements vs. role tasks internally so the downstream agents have predictable inputs.
+
+So consolidating everything into one file would save a few lines but at the expense of clarity. I’d keep the current separation (spec vs. per-role instructions) and let the orchestrator regenerate them each time.
 
 User prompt:
-
+So how am I supposed to give the agents new tasks to add to the current project?
 
 Codex response:
+Add new work by editing <project root>/AGENT-TASK.md. That file is the only input the orchestrator reads each run; whatever you put there is treated as “the next incremental task on top of the existing repo.” Once you save the new task description, run python agent-system/codex_mcp.py again—the Project Manager agent will regenerate REQUIREMENTS.md / AGENT_TASKS.md / TEST.md for that task, then hand it off to Designer/Frontend/Backend/Tester in sequence. So the workflow is:
 
+Update AGENT-TASK.md with the new feature/change you want.
+Optionally rerun python agent-system/bootstrap_project.py if you want fresh context snapshots.
+Run python agent-system/codex_mcp.py.
+The agents read AGENT-TASK.md plus the existing repo state, treat it as an additive request, and update the project accordingly.
 
 User prompt:
-
+Can you update the agent system README with this information so users know exactly how to use the system?
 
 Codex response:
+Updated agent-system/README.md so users know how to add incremental tasks:
 
+Step 0 in “Running the Agents” now clarifies that AGENT-TASK.md should always describe the next feature/fix on top of the existing codebase.
+Added a new “Adding More Work Later” section after the main run instructions. It spells out the workflow: edit AGENT-TASK.md, optionally rerun bootstrap_project.py for fresh context, then run python agent-system/codex_mcp.py again. This makes it explicit that each run extends the current project rather than rebuilding it.
+1 file changed
+
+Undo
+
+View all changes
+README.md
++10
+-2
 
 User prompt:
-
+is the system in a good spot for me to attempt adding a new feature to "Bug Busters"?
 
 Codex response:
+Yes—everything’s ready for incremental work. You’ve got:
 
+Current repo state captured (source directories, tests, etc.).
+Fresh bootstrap artifacts in agent-information/, including prompts for Codex CLI/VS Code if you want richer documentation.
+AGENT-TASK.md in place so you can describe the next Bug Busters feature.
+To add a new feature:
+
+Edit AGENT-TASK.md with the new requirement (e.g., “add power-ups to Bug Busters…”).
+(Optional) Rerun python agent-system/bootstrap_project.py if you want the prompt files/docs refreshed.
+Run python agent-system/codex_mcp.py—the agents will treat it as an additive change and update the existing code accordingly.
+That’s all you need to start extending Bug Busters.
 
 User prompt:
-
+Can you see any reason why running `python agent-system/codex_mcp.py` would take a *VERY LONG* time?
 
 Codex response:
+Running python agent-system/codex_mcp.py can take a long time because it’s orchestrating a full multi-agent workflow, not a quick script. Each run includes:
 
+Multiple agents per iteration – Project Manager, Designer, Frontend, Backend, Tester all work in sequence, issuing shell commands, editing files, and waiting on Codex responses. With max_turns=30, a single feature request can span dozens of Codex exchanges before the Tester signs off.
+Adaptive retries – If the smoke tests (tests/test.sh) or other validations fail, the orchestrator loops back through more iterations (up to MAX_ITERATIONS), repeating handoffs and edits until everything passes or the limit is hit. Missing tools (like jq) also trigger reruns after a long attempt.
+Codex self-updates – The Project Manager regenerates REQUIREMENTS.md, AGENT_TASKS.md, TEST.md, then waits for downstream outputs. If anything is missing, it reassigns the agent, which adds more runtime.
+Network-bound LLM calls – Every major step is an OpenAI API request. If your proxy or network is slow, the CLI sits there waiting for each response. Long prompts (AGENT-TASK.md + context) can also increase response time.
+Post-run tests – The final step runs tests/test.sh, which may start the backend, run curl calls, etc. If dependencies aren’t there or the script blocks (e.g., waiting on curl), that adds more minutes.
+So “slow” is normal: the process is doing exactly what you’d want a full multi-agent CI flow to do—plan, implement, test, and potentially re-run until it’s correct. The best way to keep it tolerable is to ensure dependencies (jq, Node modules, etc.) are installed, keep AGENT-TASK.md focused, and only rerun when you’re ready for another batch of changes.
 
 User prompt:
-
+and the agent system will quickly exit if there are missing packages/libraries/programs right?
 
 Codex response:
+Yes. When you run python agent-system/codex_mcp.py, it first calls _register_discovered_commands() and _system_check():
 
+_register_discovered_commands() scans project scripts (e.g., tests/test.sh) for required CLIs and appends them to <root>/.agent/system_requirements.json.
+_system_check() reads that file and verifies each command exists on PATH (via shutil.which). If anything is missing (like jq), it prints a clear message and exits immediately with non‑zero status before launching any agents.
+So as long as you keep the requirements file up to date (bootstrap does this automatically for known dependencies), the run will fail fast instead of burning minutes only to crash at the end.
 
 User prompt:
 
@@ -2989,7 +3115,7 @@ Codex response:
 
 
 User prompt:
-There is another issue, the instructions for the `designer_agent` in `codex_mcp.py` say, "Your only source of truth is AGENT_TASKS.md and REQUIREMENTS.md from
+
 
 Codex response:
 

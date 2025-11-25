@@ -22,7 +22,7 @@ import json
 import os
 import subprocess
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -252,7 +252,80 @@ def bootstrap_project(project_root: Path) -> None:
     write_json(output_root / "project_profile.json", project_profile)
     write_json(output_root / "context_index.json", context_index)
     write_report(project_root, languages, dirs, context_index)
+    write_prompt_summaries(project_root, context_index)
     print("Bootstrap complete. Artifacts stored under agent-information/bootstrap/ and agent-information/docs/")
+
+
+def write_prompt_summaries(project_root: Path, context_index: dict) -> None:
+    """Emit prompts for Codex CLI/VS Code to generate directory and file docs."""
+    dir_map: defaultdict[Path, list[dict[str, str]]] = defaultdict(list)
+    file_entries: dict[Path, dict[str, str]] = {}
+    for rel_str, meta in context_index.items():
+        rel_path = Path(rel_str)
+        dir_path = rel_path.parent
+        info = {"name": rel_path.name, "preview": meta.get("preview", "")}
+        dir_map[dir_path].append(info)
+        file_entries[rel_path] = info
+
+    source_root = project_root / "agent-information" / "docs" / "source"
+
+    for dir_path, entries in dir_map.items():
+        rel_dir = "/" if dir_path == Path(".") else dir_path.as_posix()
+        lines = [
+            "# Directory Documentation Prompt",
+            "",
+            f"Directory: `{rel_dir}`",
+            "",
+            "Use Codex CLI or the Codex VS Code extension to generate a human-readable README.md "
+            "for this directory. Provide the assistant with the following file summaries:",
+            "",
+        ]
+        for entry in entries[:30]:
+            snippet = entry.get("preview", "").replace("\n", " ")
+            if snippet:
+                snippet = snippet[:200]
+            lines.append(f"- **{entry['name']}** — {snippet}")
+        lines.extend(
+            [
+                "",
+                "Suggested prompt:",
+                "",
+                "> Summarize the directory listed above. Write two concise paragraphs describing its purpose and",
+                "> a bullet list that calls out notable files and their responsibilities.",
+                "",
+                "Replace this file with the generated README once the LLM responds.",
+            ]
+        )
+        target = source_root / "README.prompt.md" if dir_path == Path(".") else source_root / dir_path / "README.prompt.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("\n".join(lines), encoding="utf-8")
+
+    for rel_path, info in file_entries.items():
+        rel_dir = "/" if rel_path == Path(rel_path.name) else rel_path.parent.as_posix()
+        snippet = info.get("preview", "").replace("\n", " ")[:400]
+        content = [
+            "# File Documentation Prompt",
+            "",
+            f"File: `{rel_path.as_posix()}`",
+            "",
+            "Use Codex CLI or the Codex VS Code extension to generate a human-readable description of this file. "
+            "Supply the assistant with the snippet below and ask for a concise summary explaining the file's role, "
+            "key functions/classes, and any important interactions.",
+            "",
+            "Snippet:",
+            "",
+            snippet or "(empty file preview)",
+            "",
+            "Suggested prompt:",
+            "",
+            "> Summarize this file's responsibility within the project. Mention its main exports/functions and how other",
+            "> components rely on it.",
+            "",
+            "Replace this file with the generated README once the LLM responds.",
+        ]
+        target = source_root / rel_path.parent / f"{rel_path.name}.prompt.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("\n".join(content), encoding="utf-8")
 
 
 def main() -> None:
