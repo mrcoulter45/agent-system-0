@@ -74,14 +74,14 @@ python agent-system/codex_mcp.py
    ```bash
    python agent-system/bootstrap_project.py
    ```
-   This generates `agent-information/bootstrap/project_profile.json`, `agent-information/bootstrap/context_index.json`, `agent-information/docs/bootstrap-report.md`, and a mirrored tree under `agent-information/docs/source/` containing prompt files (`README.prompt.md` for directories plus `<filename>.prompt.md` for every tracked file). When you later use Codex CLI or the Codex VS Code extension, feed these prompts to generate the human-readable README files for each directory and file. Commit the entire `agent-information/` directory so all contributors share the same context snapshot.  
+   This generates `agent-information/bootstrap/project_profile.json`, `agent-information/bootstrap/context_index.json`, `agent-information/docs/bootstrap-report.md`, and a mirrored tree under `agent-information/docs/source/` containing prompt files (`README.prompt.md` for directories plus `<filename>.prompt.md` for every tracked file). When you later use Codex CLI or the Codex VS Code extension, feed these prompts to generate the human-readable README files for each directory and file. Commit the entire `agent-information/` directory so all contributors share the same context snapshot.
    _Need to skip the automatic refresh (e.g., during CI dry runs)? Set `AGENT_SYSTEM_AUTO_BOOTSTRAP=0` before running `codex_mcp.py`._
-1. Activate the virtual environment (`source agent-system/.venv/bin/activate` from the repo root, or `cd agent-system && source .venv/bin/activate`).
-2. From the project root, execute `python agent-system/codex_mcp.py`. The script will:
+2. Activate the virtual environment (`source agent-system/.venv/bin/activate` from the repo root, or `cd agent-system && source .venv/bin/activate`).
+3. From the project root, execute `python agent-system/codex_mcp.py`. The script will:
    - Load `.env`, configure the OpenAI SDK to hit the proxy, and disable tracing.
    - Patch the MCP schema so Codex’s custom `codex/event` notifications are accepted.
    - Spawn `npx codex mcp-server` with the proxy-aware environment and stream Codex events to the terminal (look for `[Codex MCP] …` lines).
-3. Watch the live log to follow Codex’s reasoning, commands, patch applications, and final summary. When the run finishes, inspect `frontend/`, `backend`, `design`, and `tests` for updated artifacts.
+4. Watch the live log to follow Codex’s reasoning, commands, patch applications, and final summary. When the run finishes, inspect `frontend/`, `backend`, `design`, and `tests` for updated artifacts.
 
 ### Adding More Work Later
 

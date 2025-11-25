@@ -314,7 +314,12 @@ def _patch_codex_notifications() -> None:
     _patch_codex_notifications._applied = True
 
 
-from agents import Agent, ModelSettings, Runner, WebSearchTool, set_default_openai_client  # noqa: E402
+# agents SDK components (imported from submodules because the package does not expose them at top level)
+from agents._config import set_default_openai_client  # noqa: E402
+from agents.agent import Agent  # noqa: E402
+from agents.model_settings import ModelSettings  # noqa: E402
+from agents.run import Runner  # noqa: E402
+from agents.tool import WebSearchTool  # noqa: E402
 from agents.extensions.handoff_prompt import RECOMMENDED_PROMPT_PREFIX  # noqa: E402
 from agents.mcp import MCPServerStdio  # noqa: E402
 from mcp.client.session import RequestResponder  # noqa: E402
