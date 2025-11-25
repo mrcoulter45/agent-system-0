@@ -110,6 +110,16 @@ When you have another feature or fix to add:
 - **LLDB MCP failures** — keep `[mcp_servers.lldb].enabled = false` unless you have a local MCP-compatible debugger running.
 - **Need quieter/noisier logs** — tweak `_log_codex_messages()` in `codex_mcp.py` to filter or enrich the events emitted by Codex.
 
+### Testing the agent system
+
+Unit tests live under `agent-system/tests/` and cover the bootstrapper plus the governance plumbing (FixPlanner, dependency discovery, safety guards, etc.). Run them from the repo root:
+
+```bash
+pytest agent-system/tests
+```
+
+The suite sets `AGENT_SYSTEM_TEST_MODE=1` automatically, so no network access or Codex credentials are required.
+
 ### Invocation shortcuts
 
 - **Terminal:** `python agent-system/codex_mcp.py`

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import asyncio.subprocess
 import json
@@ -11,12 +13,56 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-import httpx
-from dotenv import load_dotenv
-from openai import AsyncOpenAI
-from pydantic import BaseModel, ConfigDict, RootModel
+try:
+    from typing import Literal
+except ImportError:  # Python 3.7 compatibility
+    from typing_extensions import Literal
+
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover
+    def load_dotenv(*_args, **_kwargs):
+        return False
+
+try:
+    from openai import AsyncOpenAI
+except ImportError:  # pragma: no cover
+    if not os.getenv("AGENT_SYSTEM_TEST_MODE"):
+        raise
+
+    class AsyncOpenAI:  # type: ignore[no-redef]
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("AsyncOpenAI is unavailable outside AGENT_SYSTEM_TEST_MODE.")
+try:
+    from pydantic import BaseModel, ConfigDict, RootModel
+except ImportError:  # pragma: no cover
+    if not os.getenv("AGENT_SYSTEM_TEST_MODE"):
+        raise
+
+    class BaseModel:  # type: ignore[no-redef]
+        def __init__(self, **kwargs):
+            for key, value in kwargs.items():
+                setattr(self, key, value)
+
+    class RootModel:  # type: ignore[no-redef]
+        def __init__(self, root):
+            self.root = root
+
+    class ConfigDict(dict):  # type: ignore[no-redef]
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+
+HTTPX_AVAILABLE = True
+if os.getenv("AGENT_SYSTEM_TEST_MODE"):
+    httpx = None  # type: ignore[assignment]
+else:
+    try:
+        import httpx
+    except ImportError:  # pragma: no cover
+        HTTPX_AVAILABLE = False
+        httpx = None  # type: ignore[assignment]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _ORIGINAL_CWD = Path.cwd().resolve()
@@ -648,6 +694,9 @@ def _auto_bootstrap_if_needed() -> None:
 
 def _configure_openai_client() -> None:
     """Configure the OpenAI client so agents uses our proxy + TLS options."""
+    if not HTTPX_AVAILABLE:  # pragma: no cover
+        raise RuntimeError("httpx is required to run codex_mcp.py outside of test mode.")
+
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError("Missing OPENAI_API_KEY in your environment or .env file.")
@@ -759,15 +808,51 @@ def _patch_codex_notifications() -> None:
 
 
 # agents SDK components (imported from submodules because the package does not expose them at top level)
-from agents._config import set_default_openai_client  # noqa: E402
-from agents.agent import Agent  # noqa: E402
-from agents.model_settings import ModelSettings  # noqa: E402
-from agents.run import Runner  # noqa: E402
-from agents.tool import WebSearchTool  # noqa: E402
-from agents.extensions.handoff_prompt import RECOMMENDED_PROMPT_PREFIX  # noqa: E402
-from agents.mcp import MCPServerStdio  # noqa: E402
-from mcp.client.session import RequestResponder  # noqa: E402
-from openai.types.shared import Reasoning  # noqa: E402
+if os.getenv("AGENT_SYSTEM_TEST_MODE"):
+    def set_default_openai_client(*args, **kwargs):  # type: ignore[no-redef]
+        return None
+
+    class Agent:  # type: ignore[no-redef]
+        def __init__(self, *args, **kwargs):
+            self.instructions = kwargs.get("instructions")
+            self.model = kwargs.get("model")
+            self.handoffs = kwargs.get("handoffs", [])
+
+    class ModelSettings:  # type: ignore[no-redef]
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    class Runner:  # type: ignore[no-redef]
+        @staticmethod
+        async def run(*args, **kwargs):
+            raise RuntimeError("Runner.run should be patched in AGENT_SYSTEM_TEST_MODE.")
+
+    class WebSearchTool:  # type: ignore[no-redef]
+        def __init__(self, *args, **kwargs):
+            pass
+
+    RECOMMENDED_PROMPT_PREFIX = ""
+
+    class MCPServerStdio:  # type: ignore[no-redef]
+        pass
+
+    class RequestResponder:  # type: ignore[no-redef]
+        def __init__(self, request=None):
+            self.request = request
+
+    class Reasoning:  # type: ignore[no-redef]
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+else:  # pragma: no cover
+    from agents._config import set_default_openai_client  # noqa: E402
+    from agents.agent import Agent  # noqa: E402
+    from agents.model_settings import ModelSettings  # noqa: E402
+    from agents.run import Runner  # noqa: E402
+    from agents.tool import WebSearchTool  # noqa: E402
+    from agents.extensions.handoff_prompt import RECOMMENDED_PROMPT_PREFIX  # noqa: E402
+    from agents.mcp import MCPServerStdio  # noqa: E402
+    from mcp.client.session import RequestResponder  # noqa: E402
+    from openai.types.shared import Reasoning  # noqa: E402
 
 _last_codex_event = time.monotonic()
 _IGNORED_EVENT_TYPES = {
@@ -938,9 +1023,12 @@ async def _log_codex_messages(
     except Exception as exc:  # pragma: no cover
         print(f"[Codex MCP] logging error: {exc}", flush=True)
 
-_configure_openai_client()
-_patch_codex_notifications()
-_mark_codex_event()
+if os.getenv("AGENT_SYSTEM_TEST_MODE"):
+    _mark_codex_event()
+else:  # pragma: no cover
+    _configure_openai_client()
+    _patch_codex_notifications()
+    _mark_codex_event()
 
 
 async def _run_post_iteration_checks(iteration: int) -> bool:
