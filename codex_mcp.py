@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import asyncio.subprocess
+import importlib.util
 import json
 import os
 import re
@@ -53,6 +54,14 @@ except ImportError:  # pragma: no cover
     class ConfigDict(dict):  # type: ignore[no-redef]
         def __init__(self, **kwargs):
             super().__init__(**kwargs)
+
+FRAMEWORKS_SPEC = importlib.util.spec_from_file_location(
+    "agent_system_frameworks", Path(__file__).with_name("frameworks.py")
+)
+frameworks = importlib.util.module_from_spec(FRAMEWORKS_SPEC)
+sys.modules.setdefault("agent_system_frameworks", frameworks)
+assert FRAMEWORKS_SPEC.loader is not None
+FRAMEWORKS_SPEC.loader.exec_module(frameworks)
 
 HTTPX_AVAILABLE = True
 if os.getenv("AGENT_SYSTEM_TEST_MODE"):
@@ -140,6 +149,7 @@ PROJECT_CONTEXT_BLOCK = (
     f"{PROJECT_CONTEXT_SUMMARY}\n"
     "All tasks are incremental additions. Never delete or recreate existing root directories.\n\n"
 )
+
 
 
 @dataclass
@@ -469,6 +479,13 @@ _FIX_PLAN_DIR = AGENT_ROOT / "fixplans"
 _FIX_PLAN_DIR.mkdir(parents=True, exist_ok=True)
 _PENDING_FIX_PLAN_NOTES: list[str] = []
 _BASE_TASK_LIST: str = ""
+_FRAMEWORK_MANIFEST = AGENT_ROOT / "framework_commands.json"
+_FRAMEWORK_LOG_DIR = LOG_DIR / "framework"
+_FRAMEWORK_LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+_FRAMEWORK_COMMANDS = frameworks.detect_framework_commands(REPO_ROOT)
+if _FRAMEWORK_COMMANDS:
+    frameworks.write_framework_manifest(_FRAMEWORK_COMMANDS, _FRAMEWORK_MANIFEST)
 
 
 def _persist_dashboard_entries() -> None:
@@ -622,6 +639,12 @@ def _discover_required_commands() -> set[str]:
 def _register_discovered_commands() -> None:
     for cmd in _discover_required_commands():
         _ensure_required_command(cmd)
+
+
+def _ensure_framework_requirements() -> None:
+    for cmd in _FRAMEWORK_COMMANDS:
+        for required in cmd.required_commands:
+            _ensure_required_command(required)
 
 
 def _system_check() -> None:
@@ -1058,7 +1081,35 @@ async def _run_post_iteration_checks(iteration: int) -> bool:
         return False
 
     print(f"[Codex MCP] Iteration {iteration}: post-run tests passed.", flush=True)
+    if not await _run_framework_commands(iteration):
+        return False
     _PENDING_FIX_PLAN_NOTES.clear()
+    return True
+
+
+async def _run_framework_commands(iteration: int) -> bool:
+    if not _FRAMEWORK_COMMANDS:
+        return True
+    for command in _FRAMEWORK_COMMANDS:
+        print(f"[Codex MCP] Running {command.framework} command '{command.name}' → {command.command}", flush=True)
+        log_path = _FRAMEWORK_LOG_DIR / f"{RUN_ID}-it{iteration}-{command.name}.log"
+        proc = await asyncio.create_subprocess_shell(
+            command.command,
+            cwd=str(command.cwd or REPO_ROOT),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        stdout, _ = await proc.communicate()
+        output = (stdout or b"").decode()
+        log_path.write_text(output, encoding="utf-8")
+        if proc.returncode != 0:
+            await _handle_regression(iteration, output or f"{command.command} failed with exit {proc.returncode}")
+            print(
+                f"[Codex MCP] {command.name} failed (exit {proc.returncode}); see {log_path} for details.",
+                flush=True,
+            )
+            return False
+        print(f"[Codex MCP] {command.name} passed; log saved to {log_path}", flush=True)
     return True
 
 
@@ -1226,6 +1277,7 @@ async def main() -> None:
     _ensure_expected_virtualenv()
     _auto_bootstrap_if_needed()
     _register_discovered_commands()
+    _ensure_framework_requirements()
     _system_check()
     print("[Codex MCP] Launching MCP server…", flush=True)
     async with MCPServerStdio(

@@ -120,6 +120,15 @@ pytest agent-system/tests
 
 The suite sets `AGENT_SYSTEM_TEST_MODE=1` automatically, so no network access or Codex credentials are required.
 
+### Framework-aware validation
+
+During startup the runner inspects the host project for common frameworks:
+
+- **Angular**: detected via `angular.json` or `@angular/*` dependencies. Commands `npm run lint`, `npm test -- --watch=false`, and `npm run build` are auto-registered.
+- **Django**: detected via `manage.py` / `requirements.txt`. Commands `python manage.py check`, `python manage.py test`, and `python manage.py migrate --check --noinput` are enforced.
+
+Detected commands are logged to `.agent/framework_commands.json`, required CLIs are appended to `.agent/system_requirements.json`, and each command’s stdout/stderr is captured under `.agent/logs/framework/`. Any failure triggers the FixPlan → FixPlanReview → SafetyApproval loop before another iteration proceeds.
+
 ### Invocation shortcuts
 
 - **Terminal:** `python agent-system/codex_mcp.py`
