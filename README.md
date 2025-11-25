@@ -69,6 +69,11 @@ python agent-system/codex_mcp.py
 
 ### Running the Agents
 
+> **Required invocation**  
+> Always activate the managed virtual environment (`source agent-system/.venv/bin/activate`) **and** run the workflow from the project root via `python agent-system/codex_mcp.py`. No other entrypoint or interpreter is supported. When using the Codex VS Code extension (or Codex CLI), instruct it to run exactly:  
+> `source agent-system/.venv/bin/activate && python agent-system/codex_mcp.py`  
+> Ensure your `~/.codex/config.toml` uses a generous `command_timeout_ms` (e.g., 3,600,000 ms = 1 hour) so Codex doesn’t kill long workflows.
+
 0. In the project root, create (or update) `AGENT-TASK.md` with the incremental feature/fix you want added to the existing codebase. Each time you have new work, edit this file and rerun the workflow; the agents treat it as instructions to extend the current project rather than rebuild it.
 1. The runner automatically refreshes the bootstrap/knowledge catalog before every workflow so MaintenanceAgent always sees up-to-date context. You can still run it manually (or ask Codex to) when you want to inspect the artifacts yourself. The bootstrapper respects `.gitignore`, so only tracked/intended files are documented:
    ```bash

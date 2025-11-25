@@ -2884,13 +2884,50 @@ User prompt:
 Please run the agent system to implement its next task.
 
 Codex response:
-
+na
 
 User prompt:
+I noticed that the agent system run hit a timeout, which shouldn’t happen—this is being executed by the Codex extension in VS Code, and my `/Users/miccou01/.codex/config.toml` is configured with `command_timeout_ms = 3600000   # 1 hour`.
 
+The agent system README explicitly states:
+
+* **Activate the virtual environment** (`source agent-system/.venv/bin/activate` from the repo root, or `cd agent-system && source .venv/bin/activate`).
+* **Run the system** from the project root using:
+  `python agent-system/codex_mcp.py`
+  This script will:
+
+  * Load `.env`, configure the OpenAI SDK to use the proxy, and disable tracing.
+  * Patch the MCP schema so Codex’s custom `codex/event` notifications are recognized.
+  * Spawn `npx codex mcp-server` with the proxy-aware environment and stream Codex events to the terminal.
+
+The system must **only** be run this way—no alternate execution path is valid. Please make this requirement extremely clear to Codex so it cannot be misunderstood.
 
 Codex response:
+Run Guardrails
 
+agent-system/codex_mcp.py (lines 18-216) now enforces the exact launch contract: it aborts immediately if the command isn’t executed from the repo root or if the managed agent-system/.venv interpreter isn’t active, and the error message tells Codex to run python agent-system/codex_mcp.py from that directory. This makes alternative entrypoints impossible and documents the requirement in the failure text.
+Docs
+
+Added a bold, explicit callout in agent-system/README.md (lines 72-89) that spells out the only supported invocation, including the exact shell line Codex VS Code/CLI must run and the expectation around command_timeout_ms.
+Tests
+
+agent-system/.venv/bin/python -m py_compile agent-system/codex_mcp.py
+Next: source agent-system/.venv/bin/activate && python agent-system/codex_mcp.py from the repo root (or instruct Codex to run exactly that) to resume the workflow; it should now fail fast if executed any other way.
+
+2 files changed
++46
+-0
+
+Undo
+
+View all changes
+README.md
++5
+-0
+
+codex_mcp.py
++41
+-0
 
 User prompt:
 

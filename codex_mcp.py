@@ -16,6 +16,19 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel, ConfigDict, RootModel
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+_ORIGINAL_CWD = Path.cwd().resolve()
+_EXPECTED_VENV = REPO_ROOT / "agent-system" / ".venv"
+
+
+def _enforce_repo_root_execution() -> None:
+    if _ORIGINAL_CWD != REPO_ROOT.resolve():
+        raise RuntimeError(
+            "agent-system/codex_mcp.py must be run from the project root. "
+            f"Run `cd {REPO_ROOT}` and re-run `python agent-system/codex_mcp.py`."
+        )
+
+
+_enforce_repo_root_execution()
 # Ensure all agent commands run relative to the host project root, keeping
 # agent-system/ read-only and project-agnostic.
 os.chdir(REPO_ROOT)
@@ -174,6 +187,33 @@ def _system_check() -> None:
             file=sys.stderr,
         )
         sys.exit(2)
+
+
+def _ensure_expected_virtualenv() -> None:
+    """Fail fast when the managed venv is not active."""
+    resolved_expected = _EXPECTED_VENV.resolve()
+    if not resolved_expected.exists():
+        return
+
+    def _matches(path_str: str | None) -> bool:
+        if not path_str:
+            return False
+        try:
+            return Path(path_str).resolve() == resolved_expected
+        except OSError:
+            return False
+
+    if _matches(os.environ.get("VIRTUAL_ENV")):
+        return
+    if _matches(sys.prefix):
+        return
+
+    raise RuntimeError(
+        "Codex MCP must run inside the repo-managed virtual environment. "
+        "Activate it first: `source agent-system/.venv/bin/activate` (or run "
+        "`agent-system/.venv/bin/python agent-system/codex_mcp.py`). "
+        "No alternate interpreter or entrypoint is supported."
+    )
 
 
 def _auto_bootstrap_if_needed() -> None:
@@ -684,6 +724,7 @@ async def _execute_workflow_iteration(
 
 
 async def main() -> None:
+    _ensure_expected_virtualenv()
     _auto_bootstrap_if_needed()
     _register_discovered_commands()
     _system_check()
