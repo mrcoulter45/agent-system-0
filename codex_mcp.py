@@ -987,6 +987,9 @@ def _build_codex_env() -> dict[str, str]:
         env.setdefault("NODE_TLS_REJECT_UNAUTHORIZED", "0")
 
     env.setdefault("OPENAI_AGENTS_DISABLE_TRACING", "true")
+    env.setdefault("OPENAI_TRACE_DISABLED", "true")
+    env.setdefault("OPENAI_TRACING_DISABLED", "true")
+    env.setdefault("OPENAI_TELEMETRY_DISABLED", "true")
     env.setdefault("OTEL_SDK_DISABLED", "true")
     env.setdefault("OTEL_TRACES_EXPORTER", "none")
     env.setdefault("OTEL_METRICS_EXPORTER", "none")
@@ -2230,8 +2233,6 @@ async def main() -> None:
                     "-y",
                     "codex",
                     "mcp-server",
-                    "--model",
-                    CODEX_TARGET_MODEL,
                 ],
                 "env": _build_codex_env(),
             },
