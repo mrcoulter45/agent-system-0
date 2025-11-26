@@ -4807,10 +4807,75 @@ codex_mcp.py
 Run the agent system via `./agent-system/RUN-AGENT-SYSTEM.sh` with no timeout so it can implement its task.
 
 ### Codex response:
+Run failed for two separate reasons:
 
+Wrong auth for Codex’s tracing client. Even though the GPT‑5 calls succeed, Codex is still emitting Tracing client error 401 because it keeps hitting api.openai.com with the old key (f5a3cce0...). We need to scrub any stale key from the environment (e.g., shell exports, Codex config) or disable tracing entirely. I already set OPENAI_TRACE_DISABLED, OPENAI_TRACING_DISABLED, etc., in _build_codex_env(), but those warnings show that Codex is still reading the bad key (probably from its own config or CODEX_HOME). Update/remove that key or explicitly set CODEX_API_KEY to the working proxy key before launching.
+
+Exec approval responses are malformed. Every time Codex asked for exec approval (exec_approval_request), our MCP callback returned a JSON object without the required decision field, so Codex logs failed to deserialize ExecApprovalResponse: missing field "decision" and retries. Until we fix the approval handler to return {"decision":"allow"}/{"decision":"deny"} plus any metadata per the MCP spec, Codex can’t apply multi-command scripts and will spin forever. Review the approval callback (where we queue CLI/dashboard decisions) and ensure it serializes decision in the object we send back via _approvals.resolve.
+
+Once those are fixed—valid key passed to Codex (or tracing fully disabled) and exec approvals returning a decision—the run should proceed normally.
+
+-->
+
+Changes
+
+Ensured the Codex subprocess always inherits the same secrets and routing details as the orchestrator by forcing CODEX_API_KEY/CODEX_BASE_URL to mirror the active OpenAI settings inside _build_codex_env (agent-system/codex_mcp.py (lines 967-1005)). This prevents Codex from falling back to stale CLI config and keeps tracing fully disabled via the existing OTEL/OPENAI flags.
+Fully implemented exec-command approvals: _handle_elicitation_request now understands the exec-approval scenario, logs the requested command metadata, waits for the dashboard/CLI decision, and returns the decision/review_decision fields Codex expects for ExecApprovalResponse (agent-system/codex_mcp.py (lines 1260-1309)). Patch approvals continue to work as before.
+Added regression tests that pin the new env behavior and the exec-approval handshake, alongside the existing patch-approval test (agent-system/tests/test_codex_mcp_utils.py (lines 45-51), 333-395).
+Testing
+
+./agent-system/.venv/bin/pytest agent-system/tests/test_codex_mcp_utils.py
+Next step: rerun ./agent-system/RUN-AGENT-SYSTEM.sh—Codex will now see the correct key and exec approvals will deserialize cleanly.
 
 ### User prompt:
-
+The `/Users/miccou01/Documents/codex-workflows/agent-system/agent-dashboard-template.html` is throwing errors:
+'''
+:8765/api/logs/20251126T220350Z?cb=1764194665391:1  Failed to load resource: the server responded with a status of 404 (Not Found)Understand this error
+(index):239 Unable to load log Error: Unable to load /api/logs/20251126T220350Z
+    at fetchText ((index):187:33)
+    at async loadRunLog ((index):231:24)
+    at async refreshRuns ((index):200:13)
+loadRunLog @ (index):239Understand this error
+:8765/api/logs/20251126T220350Z?cb=1764194675346:1  Failed to load resource: the server responded with a status of 404 (Not Found)Understand this error
+(index):239 Unable to load log Error: Unable to load /api/logs/20251126T220350Z
+    at fetchText ((index):187:33)
+    at async loadRunLog ((index):231:24)
+    at async refreshRuns ((index):200:13)
+loadRunLog @ (index):239Understand this error
+:8765/api/logs/20251126T220350Z?cb=1764194685346:1  Failed to load resource: the server responded with a status of 404 (Not Found)Understand this error
+(index):239 Unable to load log Error: Unable to load /api/logs/20251126T220350Z
+    at fetchText ((index):187:33)
+    at async loadRunLog ((index):231:24)
+    at async refreshRuns ((index):200:13)
+loadRunLog @ (index):239Understand this error
+:8765/api/logs/20251126T220350Z?cb=1764194695345:1  Failed to load resource: the server responded with a status of 404 (Not Found)Understand this error
+(index):239 Unable to load log Error: Unable to load /api/logs/20251126T220350Z
+    at fetchText ((index):187:33)
+    at async loadRunLog ((index):231:24)
+    at async refreshRuns ((index):200:13)
+loadRunLog @ (index):239Understand this error
+:8765/api/logs/20251126T220350Z?cb=1764194705345:1  Failed to load resource: the server responded with a status of 404 (Not Found)Understand this error
+(index):239 Unable to load log Error: Unable to load /api/logs/20251126T220350Z
+    at fetchText ((index):187:33)
+    at async loadRunLog ((index):231:24)
+    at async refreshRuns ((index):200:13)
+loadRunLog @ (index):239Understand this error
+:8765/api/logs/20251126T220350Z?cb=1764194715346:1  Failed to load resource: the server responded with a status of 404 (Not Found)Understand this error
+(index):239 Unable to load log Error: Unable to load /api/logs/20251126T220350Z
+    at fetchText ((index):187:33)
+    at async loadRunLog ((index):231:24)
+    at async refreshRuns ((index):200:13)
+loadRunLog @ (index):239Understand this error
+(index):186  GET http://127.0.0.1:8765/api/logs/20251126T220350Z?cb=1764194725346 404 (Not Found)
+fetchText @ (index):186
+loadRunLog @ (index):231
+refreshRuns @ (index):200Understand this error
+(index):239 Unable to load log Error: Unable to load /api/logs/20251126T220350Z
+    at fetchText ((index):187:33)
+    at async loadRunLog ((index):231:24)
+    at async refreshRuns ((index):200:13)
+'''
+and also, inspect the agent system run log `/Users/miccou01/Documents/vs-code-temp/agent-sys-run-log.txt` to see what went wrong with the run.
 
 ### Codex response:
 

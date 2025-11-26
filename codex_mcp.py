@@ -971,9 +971,18 @@ def _build_codex_env() -> dict[str, str]:
     if CODEX_TARGET_MODEL:
         env["CODEX_MODEL"] = CODEX_TARGET_MODEL
 
+    api_key = env.get("OPENAI_API_KEY")
+    if api_key:
+        # Force Codex (and any helper subprocesses) to reuse the orchestrator key so
+        # ~/.codex config cannot fall back to stale credentials.
+        env["OPENAI_API_KEY"] = api_key
+        env["CODEX_API_KEY"] = api_key
+
     base_url = env.get("OPENAI_BASE_URL")
     if base_url and not env.get("OPENAI_API_BASE"):
         env["OPENAI_API_BASE"] = base_url
+    if base_url:
+        env.setdefault("CODEX_BASE_URL", base_url)
 
     ca_bundle = env.get("OPENAI_CA_BUNDLE") or env.get("REQUESTS_CA_BUNDLE") or env.get("SSL_CERT_FILE")
     if ca_bundle:
@@ -1255,9 +1264,17 @@ async def _handle_elicitation_request(params: ElicitRequestParams) -> ElicitResu
 
     payload = params.model_dump()
     scenario = payload.get("codex_elicitation") or "unknown"
-    changes = payload.get("codex_changes") or {}
 
-    if scenario != "patch-approval":
+    if scenario == "patch-approval":
+        changes = payload.get("codex_changes") or {}
+    elif scenario == "exec-approval":
+        changes = {
+            "command": payload.get("codex_command"),
+            "cwd": str(payload.get("codex_cwd") or ""),
+            "parsed_command": payload.get("codex_parsed_cmd"),
+            "risk": payload.get("codex_risk"),
+        }
+    else:
         return ElicitResult(action="decline", content={"reason": f"unsupported scenario {scenario}"})
 
     approval, future = manager.register(payload, scenario=scenario, message=params.message, changes=changes)
@@ -1275,7 +1292,21 @@ async def _handle_elicitation_request(params: ElicitRequestParams) -> ElicitResu
         manager.fail(approval.approval_id, str(exc))
         return ElicitResult(action="cancel", content={"reason": "approval failure"})
 
-    return ElicitResult(action=decision, content={"approval_id": approval.approval_id})
+    result_kwargs: dict[str, Any] = {
+        "action": decision,
+        "content": {"approval_id": approval.approval_id},
+    }
+
+    if scenario == "exec-approval":
+        review_decision = {
+            "accept": "approved",
+            "decline": "denied",
+            "cancel": "abort",
+        }.get(decision, "denied")
+        result_kwargs["decision"] = review_decision
+        result_kwargs["content"]["review_decision"] = review_decision
+
+    return ElicitResult(**result_kwargs)
 
 
 def _read_json_file(path: Path) -> tuple[Optional[dict[str, Any]], Optional[str]]:

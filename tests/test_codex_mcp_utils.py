@@ -42,6 +42,15 @@ def test_register_discovered_commands_updates_requirements(monkeypatch, codex_mc
     assert sorted(data["required_commands"]) == ["jq", "npm"]
 
 
+def test_build_codex_env_reuses_openai_key(monkeypatch, codex_mcp_module):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.example")
+    env = codex_mcp_module._build_codex_env()
+    assert env["OPENAI_API_KEY"] == "test-key"
+    assert env["CODEX_API_KEY"] == "test-key"
+    assert env["CODEX_BASE_URL"] == "https://proxy.example"
+
+
 def test_build_fix_plan_and_review_models(codex_mcp_module):
     fix_payload = {
         "summary": "address failures",
@@ -350,3 +359,37 @@ def test_handle_elicitation_request_waits_for_decision(monkeypatch, codex_mcp_mo
 
     result = asyncio.run(_exercise())
     assert result.action == "accept"
+
+
+def test_handle_exec_elicitation_returns_review_decision(monkeypatch, codex_mcp_module, tmp_path):
+    manager = codex_mcp_module.ApprovalManager(tmp_path)
+    monkeypatch.setattr(codex_mcp_module, "_APPROVAL_MANAGER", manager)
+
+    params_payload = {
+        "codex_elicitation": "exec-approval",
+        "codex_command": ["bash", "-lc", "echo hi"],
+        "codex_cwd": "/tmp",
+        "codex_parsed_cmd": [{"cmd": "echo hi"}],
+        "codex_risk": {"description": "writes files", "risk_level": "low"},
+        "message": "Allow exec?",
+    }
+
+    class DummyParams:
+        message = params_payload["message"]
+
+        def model_dump(self):
+            return params_payload
+
+    async def _exercise():
+        task = asyncio.create_task(codex_mcp_module._handle_elicitation_request(DummyParams()))
+        await asyncio.sleep(0)
+        pending = manager.list_pending()
+        assert pending[0]["scenario"] == "exec-approval"
+        approval_id = pending[0]["approval_id"]
+        await manager.resolve(approval_id, "accept", actor="pytest")
+        return await task
+
+    result = asyncio.run(_exercise())
+    assert result.action == "accept"
+    assert getattr(result, "decision") == "approved"
+    assert result.content["review_decision"] == "approved"
