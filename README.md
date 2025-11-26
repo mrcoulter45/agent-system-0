@@ -69,12 +69,12 @@ source agent-system/.venv/bin/activate && AGENT_SYSTEM_VERBOSE_LOGGING=1 python 
 
 ### Running the Agents
 
-> **Required invocation**  
-> Always activate the managed virtual environment and run the orchestrator exactly as follows from the repo root:  
-> ```bash
-> source agent-system/.venv/bin/activate && AGENT_SYSTEM_VERBOSE_LOGGING=1 python agent-system/codex_mcp.py
-> ```  
-> The `AGENT_SYSTEM_VERBOSE_LOGGING=1` flag guarantees structured per-agent telemetry during every workflow. Avoid alternative entrypoints so the environment, logging, and governance hooks stay consistent. (A helper script still exists at `agent-system/RUN-AGENT-SYSTEM.sh`, but it simply wraps the command above.)
+- **Required invocation (no timeouts)**  
+  Activate the managed virtual environment and run the orchestrator from the repo root without wrapping it in a shell `timeout` (or any CLI that imposes its own execution limit):  
+  ```bash
+  source agent-system/.venv/bin/activate && AGENT_SYSTEM_VERBOSE_LOGGING=1 python agent-system/codex_mcp.py
+  ```  
+  Codex already enforces its own `command_timeout_ms` via `~/.codex/config.toml`; adding an external timeout can kill the workflow mid-iteration, leaving FixPlans and dashboards incomplete. Keep the session open until the agents finish or explicitly stop the process. (A helper script still exists at `agent-system/RUN-AGENT-SYSTEM.sh`, but it simply wraps the command above.)
 
 0. In the project root, create (or update) `AGENT-TASK.md` with the incremental feature/fix you want added to the existing codebase. Each time you have new work, edit this file and rerun the workflow; the agents treat it as instructions to extend the current project rather than rebuild it.
 1. The runner automatically refreshes the bootstrap/knowledge catalog before every workflow so MaintenanceAgent always sees up-to-date context. You can still run it manually (or ask Codex to) when you want to inspect the artifacts yourself. The bootstrapper respects `.gitignore`, so only tracked/intended files are documented:

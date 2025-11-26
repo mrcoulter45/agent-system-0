@@ -1585,7 +1585,10 @@ def _collect_text_chunks(content: Any) -> list[str]:
     return chunks
 
 
-def _extract_text_blob(msg: dict[str, Any]) -> str:
+def _extract_text_blob(msg: Any) -> str:
+    if isinstance(msg, list):
+        chunks = _collect_text_chunks(msg)
+        return " ".join(chunks) if chunks else ""
     if isinstance(msg.get("message"), str):
         return msg["message"]
     if isinstance(msg.get("summary"), str):

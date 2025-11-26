@@ -308,3 +308,14 @@ def test_extract_text_blob_handles_nested_items(codex_mcp_module):
 
     assert "Checkpoint" in text
     assert "<<AGENT_STATUS" in text
+
+
+def test_extract_text_blob_handles_list_payload(codex_mcp_module):
+    msg = [
+        {"type": "output_text", "text": "Hello"},
+        {"type": "output_text", "text": "World"},
+    ]
+
+    text = codex_mcp_module._extract_text_blob(msg)
+
+    assert text == "Hello World"

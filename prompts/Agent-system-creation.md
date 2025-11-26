@@ -4039,28 +4039,75 @@ test_workflow_state.py
 Run the agent system via `./agent-system/RUN-AGENT-SYSTEM.sh` so it can implement its task.
 
 ### Codex response:
+The run timed out after ~2 minutes (exit 124) while MaintenanceAgent was still in its first pass. Codex MCP was busy inspecting the repo—issuing dozens of find/ls commands and hadn’t yet emitted its status marker. To let it finish you’ll need to rerun ./agent-system/RUN-AGENT-SYSTEM.sh with a higher timeout (e.g., timeout 900 ./agent-system/RUN-AGENT-SYSTEM.sh) or wait longer in the terminal; the workflow isn’t hung, it just needs more time.
 
+Notable logs during this attempt:
+
+A harmless warning: Failed to convert notification: notifications/initialized.
+ghost_snapshot complained about git status --ignored=matching; we can patch their CLI invocation later, but it didn’t stop the run.
+Our own logger threw "logging error: 'list' object has no attribute 'get'" when parsing a raw_response_item. That indicates an edge case in _extract_text_blob—worth fixing once the run finishes.
+Rerun with a longer timeout, and if the logging error reappears we can address it next.
 
 ### User prompt:
-
+Fix the error:
+'''
+Our own logger threw "logging error: 'list' object has no attribute 'get'" when parsing a raw_response_item. That indicates an edge case in _extract_text_blob
+'''
 
 ### Codex response:
+Fix
 
+_extract_text_blob now tolerates list payloads by collecting text chunks before any .get calls (agent-system/codex_mcp.py (line 1376)). This prevents the 'list' object has no attribute 'get' crashes when Codex sends raw_response_item arrays.
+Tests
+
+Added regression coverage ensuring list payloads return the concatenated string (agent-system/tests/test_codex_mcp_utils.py (lines 248-256)).
+pytest agent-system/tests/test_codex_mcp_utils.py
+2 files changed
++15
+-1
+
+Undo
+
+View all changes
+codex_mcp.py
++4
+-1
+
+test_codex_mcp_utils.py
++11
+-0
 
 ### User prompt:
-
+The agent system run should not have timed out... as long as the following 2 commands are run:
+```
+source <root>/agent-system/.venv/bin/activate
+python <root>/agent-system/codex_mcp.py
+```
+no timeout should fire, as my `/Users/miccou01/.codex/config.toml` has the line: `command_timeout_ms = 3600000   # 1 hour`
+Does the agent system or the `/Users/miccou01/Documents/codex-workflows/agent-system/RUN-AGENT-SYSTEM.sh` script need any updates to account for this?
 
 ### Codex response:
+No change is needed in codex_mcp.py or RUN-AGENT-SYSTEM.sh. The timeout you hit came from our CLI harness (timeout_ms=120000 on the tool call), not from Codex or your config.toml. When you run the system yourself exactly as you described—activate .venv, then python agent-system/codex_mcp.py—Codex respects your command_timeout_ms = 3600000, so it can run for an hour.
 
+In short: run it directly from your shell without the assistant’s wrapper (or ask me to execute the command without a timeout), and it’ll keep going.
 
 ### User prompt:
-
+Add this info to the agent system README (that the agent system should never be run with a timeout set)
 
 ### Codex response:
+README now explicitly warns not to wrap the orchestrator in shell timeouts: the “Required invocation” section under “Running the Agents” says to activate .venv, run python agent-system/codex_mcp.py, and avoid any external timeout since Codex already enforces command_timeout_ms via ~/.codex/config.toml. This prevents premature termination mid-workflow.
 
+1 file changed
+
+Undo
+
+View all changes
+README.md
++6
+-6
 
 ### User prompt:
-
+Run the agent system via `./agent-system/RUN-AGENT-SYSTEM.sh` so it can implement its task (no timeout).
 
 ### Codex response:
 
