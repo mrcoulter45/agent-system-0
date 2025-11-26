@@ -150,6 +150,116 @@ def test_handle_regression_runs_full_pipeline(monkeypatch, codex_mcp_module, tmp
     assert any(tmp_path.iterdir())
 
 
+def test_enqueue_fix_plan_configures_queue(monkeypatch, codex_mcp_module):
+    state = codex_mcp_module.WorkflowState()
+    state.queue = ["CodeGenerationAgent", "TestingAgent"]
+    monkeypatch.setattr(codex_mcp_module, "_WORKFLOW_STATE", state)
+    monkeypatch.setattr(
+        codex_mcp_module,
+        "_SPEC_STAGE_SEQUENCE",
+        ["SpecificationAgent", "CodeGenerationAgent", "TestingAgent"],
+    )
+
+    codex_mcp_module._enqueue_fix_plan("SpecificationAgent", [{"summary": "missing spec"}], "detail")
+
+    assert state.pending_fix_plan["stage"] == "SpecificationAgent"
+    assert state.pending_fix_plan["downstream"] == ["CodeGenerationAgent", "TestingAgent"]
+    assert state.queue[:2] == ["FixPlannerAgent", "FixPlanReviewAgent"]
+
+
+def test_handle_fix_plan_review_success_requeues(monkeypatch, codex_mcp_module):
+    state = codex_mcp_module.WorkflowState()
+    state.queue = []
+    state.pending_fix_plan = {
+        "stage": "TestingAgent",
+        "downstream": ["UIUXEnhancementAgent", "IntegrationAgent"],
+    }
+    monkeypatch.setattr(codex_mcp_module, "_WORKFLOW_STATE", state)
+
+    codex_mcp_module._handle_stage_status(
+        "FixPlanReviewAgent",
+        {"status": "success", "findings": [], "extra": {"risk": "medium"}},
+    )
+
+    assert state.queue[:3] == ["SafetyApprovalAgent", "CodeGenerationAgent", "TestingAgent"]
+    assert state.pending_fix_plan["status"] == "reviewed"
+
+
+def test_handle_fix_plan_review_failure_requeues_pipeline(monkeypatch, codex_mcp_module):
+    state = codex_mcp_module.WorkflowState()
+    state.queue = ["CodeGenerationAgent"]
+    state.pending_fix_plan = {"stage": "TestingAgent", "downstream": ["UIUXEnhancementAgent"]}
+    monkeypatch.setattr(codex_mcp_module, "_WORKFLOW_STATE", state)
+
+    codex_mcp_module._handle_stage_status(
+        "FixPlanReviewAgent",
+        {"status": "fail", "findings": [{"summary": "bad schema"}]},
+    )
+
+    assert state.queue[:2] == ["FixPlannerAgent", "FixPlanReviewAgent"]
+    assert state.pending_fix_plan["status"] == "changes_requested"
+
+
+def test_pending_plan_clears_after_stage_success(monkeypatch, codex_mcp_module):
+    state = codex_mcp_module.WorkflowState()
+    state.queue = []
+    state.pending_fix_plan = {"stage": "TestingAgent", "downstream": []}
+    monkeypatch.setattr(codex_mcp_module, "_WORKFLOW_STATE", state)
+
+    codex_mcp_module._handle_stage_status(
+        "TestingAgent",
+        {"status": "success", "findings": []},
+    )
+
+    assert state.pending_fix_plan is None
+
+
+def test_build_maintenance_inputs_payload(monkeypatch, codex_mcp_module, tmp_path):
+    state = codex_mcp_module.WorkflowState()
+    state.metadata["maintenance"] = {"status": "success"}
+    monkeypatch.setattr(codex_mcp_module, "_WORKFLOW_STATE", state)
+    monkeypatch.setattr(codex_mcp_module, "_LATEST_KNOWLEDGE_SNAPSHOT", {"agent/docs/file.md": "abc"})
+    monkeypatch.setattr(
+        codex_mcp_module,
+        "_KNOWLEDGE_DIFF",
+        {"added": ["agent/docs/file.md"], "removed": [], "changed": []},
+    )
+    state_path = tmp_path / ".agent" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text("{}", encoding="utf-8")
+    catalog_path = tmp_path / ".agent" / "knowledge_catalog.json"
+    catalog_path.write_text("{}", encoding="utf-8")
+    version_file = tmp_path / ".agent" / "version.json"
+    version_file.write_text(json.dumps({"framework_version": "1.0.0"}), encoding="utf-8")
+    manifest_file = tmp_path / ".agent" / "release.json"
+    manifest_file.write_text(json.dumps({"latest_version": "1.1.0"}), encoding="utf-8")
+    monkeypatch.setattr(codex_mcp_module, "STATE_PATH", state_path)
+    monkeypatch.setattr(codex_mcp_module, "KNOWLEDGE_CATALOG_PATH", catalog_path)
+    monkeypatch.setattr(codex_mcp_module, "AGENT_VERSION_FILE", version_file)
+    monkeypatch.setattr(codex_mcp_module, "RELEASE_MANIFEST_FILE", manifest_file)
+    monkeypatch.setattr(codex_mcp_module, "_run_git_command", lambda *_: "abc123")
+
+    payload = codex_mcp_module._build_maintenance_inputs_payload()
+
+    assert payload["state"]["exists"] is True
+    assert payload["knowledge"]["entry_count"] == 1
+    assert payload["version"]["update_available"]["latest"] == "1.1.0"
+
+
+def test_ensure_version_metadata_file_creates_when_missing(monkeypatch, codex_mcp_module, tmp_path):
+    version_file = tmp_path / ".agent" / "version.json"
+    monkeypatch.setattr(codex_mcp_module, "AGENT_VERSION_FILE", version_file)
+    monkeypatch.setattr(codex_mcp_module, "_run_git_command", lambda *_: "deadbeef")
+    monkeypatch.setattr(codex_mcp_module, "_detect_framework_version", lambda: "9.9.9")
+
+    codex_mcp_module._ensure_version_metadata_file()
+
+    assert version_file.exists()
+    payload = json.loads(version_file.read_text(encoding="utf-8"))
+    assert payload["framework_version"] == "9.9.9"
+    assert payload["git_commit"] == "deadbeef"
+
+
 def test_process_status_markers(monkeypatch, codex_mcp_module):
     captured = []
 

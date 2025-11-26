@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 try:
     from typing import Literal
@@ -85,6 +85,29 @@ else:
     except ImportError:  # pragma: no cover
         HTTPX_AVAILABLE = False
         httpx = None  # type: ignore[assignment]
+
+if __package__:
+    from .workflow_state import (
+        PlannedChange,
+        WorkflowState,
+        capture_knowledge_snapshot,
+        KNOWLEDGE_CATALOG_PATH,
+        STATE_PATH,
+        load_workflow_state,
+        save_workflow_state,
+        write_knowledge_catalog,
+    )
+else:  # pragma: no cover - fallback for script/test loading
+    from workflow_state import (
+        PlannedChange,
+        WorkflowState,
+        capture_knowledge_snapshot,
+        KNOWLEDGE_CATALOG_PATH,
+        STATE_PATH,
+        load_workflow_state,
+        save_workflow_state,
+        write_knowledge_catalog,
+    )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _ORIGINAL_CWD = Path.cwd().resolve()
@@ -260,7 +283,7 @@ def _summarize_failure_output(output: str, limit: int = 1500) -> str:
 
 
 def _format_fix_plan_note(
-    plan: FixPlan, review: FixPlanReviewReport, safety: SafetyApprovalDecision | None, failure_excerpt: str
+    plan: FixPlan, review: FixPlanReviewReport, safety: Optional[SafetyApprovalDecision], failure_excerpt: str
 ) -> str:
     lines = [
         "**Pending Fix Plan**",
@@ -290,7 +313,7 @@ def _record_fix_plan_artifacts(
     iteration: int,
     plan: FixPlan,
     review: FixPlanReviewReport,
-    safety: SafetyApprovalDecision | None,
+    safety: Optional[SafetyApprovalDecision],
     failure_excerpt: str,
 ) -> Path:
     payload = {
@@ -462,7 +485,7 @@ async def _handle_regression(iteration: int, failure_output: str) -> None:
     _log_agent_status("FixPlanner", "regression", "detected", summary, extra={"iteration": iteration})
     plan = await _run_fix_planner_agent(summary)
     review = await _run_fix_plan_review_agent(plan, summary)
-    safety: SafetyApprovalDecision | None = None
+    safety: Optional[SafetyApprovalDecision] = None
     if review.status == "needs_safety" or plan.risk == "high":
         print("[Codex MCP] FixPlan requires SafetyApproval review.", flush=True)
         safety = await _run_safety_approval_agent(plan, review, summary)
@@ -491,6 +514,8 @@ async def _handle_regression(iteration: int, failure_output: str) -> None:
 MAX_ITERATIONS = int(os.getenv("AGENT_SYSTEM_MAX_ITERATIONS", "3"))
 POST_RUN_TEST_SCRIPT = Path("tests/test.sh")
 AGENT_ROOT = REPO_ROOT / ".agent"
+AGENT_VERSION_FILE = AGENT_ROOT / "version.json"
+RELEASE_MANIFEST_FILE = AGENT_ROOT / "release_manifest.json"
 LOG_DIR = AGENT_ROOT / "logs"
 DASHBOARD_DIR = AGENT_ROOT / "dashboards"
 DASHBOARD_TEMPLATE_PATH = Path(__file__).resolve().parent / "agent-dashboard-template.html"
@@ -527,7 +552,7 @@ def _persist_dashboard_entries() -> None:
     RUN_LOG_PATH.write_text(serialized + "\n")
 
 
-def _record_dashboard_event(event_type: str, summary: str, detail: dict[str, Any] | None = None) -> None:
+def _record_dashboard_event(event_type: str, summary: str, detail: Optional[dict[str, Any]] = None) -> None:
     entry = {
         "timestamp": datetime.utcnow().isoformat(timespec="seconds") + "Z",
         "run_id": RUN_ID,
@@ -543,9 +568,9 @@ def _log_agent_status(
     agent: str,
     stage: str,
     status: str,
-    detail: str | None = None,
-    findings: list[dict[str, Any]] | None = None,
-    extra: dict[str, Any] | None = None,
+    detail: Optional[str] = None,
+    findings: Optional[list[dict[str, Any]]] = None,
+    extra: Optional[dict[str, Any]] = None,
 ) -> None:
     global _current_agent
     try:
@@ -564,11 +589,14 @@ def _log_agent_status(
 
 
 _STATUS_MARKER_RE = re.compile(r"<<AGENT_STATUS(?P<payload>\{.*?\})>>", re.DOTALL)
+_PLANNED_CHANGES_RE = re.compile(r"<<PLANNED_CHANGES(?P<payload>\{.*?\})>>", re.DOTALL)
+_FIX_PLAN_RE = re.compile(r"<<FIX_PLAN(?P<payload>\{.*?\})>>", re.DOTALL)
 
 
-def _process_status_markers(text: str | None, fallback_agent: str, fallback_stage: str) -> None:
+def _process_status_markers(text: Optional[str], fallback_agent: str, fallback_stage: str) -> None:
     if not text:
         return
+    global _LAST_AGENT_STATUS
     for match in _STATUS_MARKER_RE.finditer(text):
         payload_text = match.group("payload")
         try:
@@ -586,7 +614,16 @@ def _process_status_markers(text: str | None, fallback_agent: str, fallback_stag
         extra = payload.get("extra")
         if not isinstance(extra, dict):
             extra = {"raw": payload}
+        record = {
+            "agent": agent,
+            "stage": stage,
+            "status": status,
+            "detail": detail,
+            "findings": findings,
+            "extra": extra,
+        }
         _log_agent_status(agent, stage, status, detail=detail, findings=findings, extra=extra)
+        _LAST_AGENT_STATUS = record
 
 
 def _append_run_index(run_id: str) -> None:
@@ -748,7 +785,7 @@ def _ensure_expected_virtualenv() -> None:
     if not resolved_expected.exists():
         return
 
-    def _matches(path_str: str | None) -> bool:
+    def _matches(path_str: Optional[str]) -> bool:
         if not path_str:
             return False
         try:
@@ -818,7 +855,7 @@ def _configure_openai_client() -> None:
         os.environ["OPENAI_BASE_URL"] = base_url
         os.environ.setdefault("OPENAI_API_BASE", base_url)
 
-    http_client: httpx.AsyncClient | None = None
+    http_client: Optional[httpx.AsyncClient] = None
     if allow_insecure:
         http_client = httpx.AsyncClient(verify=False)
         os.environ["OPENAI_ALLOW_INSECURE_TLS"] = "true"
@@ -884,8 +921,8 @@ def _patch_codex_notifications() -> None:
 
     class CodexEventParams(BaseModel):
         model_config = ConfigDict(extra="allow")
-        _meta: dict[str, Any] | None = None
-        id: str | None = None
+        _meta: Optional[dict[str, Any]] = None
+        id: Optional[str] = None
         msg: dict[str, Any]
 
     class CodexEventNotification(BaseModel):
@@ -959,6 +996,27 @@ else:  # pragma: no cover
 
 _last_codex_event = time.monotonic()
 _current_agent = "unknown"
+_LAST_AGENT_STATUS = None  # type: Optional[dict[str, Any]]
+_WORKFLOW_STATE: WorkflowState = load_workflow_state()
+_LATEST_KNOWLEDGE_SNAPSHOT: dict[str, str] = _WORKFLOW_STATE.knowledge_snapshot.copy()
+_KNOWLEDGE_DIFF: dict[str, list[str]] = {"added": [], "removed": [], "changed": []}
+_SPEC_STAGE_SEQUENCE = [
+    "MaintenanceAgent",
+    "IntakeAgent",
+    "PromptImproverAgent",
+    "ActionPlanningAgent",
+    "SpecificationAgent",
+    "ArchitecturePlanningAgent",
+    "FixPlanReviewAgent",
+    "CodeGenerationAgent",
+    "CritiqueRefactorAgent",
+    "TestingAgent",
+    "UIUXEnhancementAgent",
+    "PerformanceAgent",
+    "PolishAgent",
+    "SafetyApprovalAgent",
+    "IntegrationAgent",
+]
 _IGNORED_EVENT_TYPES = {
     "raw_response_item",
     "token_count",
@@ -972,14 +1030,14 @@ _IGNORED_EVENT_TYPES = {
 }
 
 
-def _summarize_text(text: str | None, limit: int = 160) -> str:
+def _summarize_text(text: Optional[str], limit: int = 160) -> str:
     if not text:
         return ""
     collapsed = " ".join(text.split())
     return collapsed if len(collapsed) <= limit else f"{collapsed[: limit - 1]}…"
 
 
-def _resolve_agent_name(msg: dict[str, Any] | None) -> str:
+def _resolve_agent_name(msg: Optional[dict[str, Any]]) -> str:
     if not isinstance(msg, dict):
         return "unknown"
     for key in ("agent_name", "agentName", "agent", "agentId", "name"):
@@ -992,12 +1050,504 @@ def _resolve_agent_name(msg: dict[str, Any] | None) -> str:
     return "unknown"
 
 
-def _remember_agent(agent_name: str | None) -> None:
+def _remember_agent(agent_name: Optional[str]) -> None:
     global _current_agent
     if isinstance(agent_name, str):
         normalized = agent_name.strip()
         if normalized and normalized != "unknown":
             _current_agent = normalized
+
+
+def _diff_snapshots(previous: dict[str, str], current: dict[str, str]) -> dict[str, list[str]]:
+    prev_keys = set(previous.keys())
+    curr_keys = set(current.keys())
+    added = sorted(curr_keys - prev_keys)
+    removed = sorted(prev_keys - curr_keys)
+    changed = sorted(key for key in (prev_keys & curr_keys) if previous.get(key) != current.get(key))
+    return {"added": added, "removed": removed, "changed": changed}
+
+
+def _refresh_knowledge_snapshot(persist: bool = False) -> None:
+    global _LATEST_KNOWLEDGE_SNAPSHOT, _KNOWLEDGE_DIFF
+    snapshot = capture_knowledge_snapshot()
+    _KNOWLEDGE_DIFF = _diff_snapshots(_WORKFLOW_STATE.knowledge_snapshot, snapshot)
+    _LATEST_KNOWLEDGE_SNAPSHOT = snapshot
+    write_knowledge_catalog(snapshot)
+    knowledge_meta = _WORKFLOW_STATE.metadata.setdefault("knowledge", {})
+    knowledge_meta.update(
+        {
+            "last_snapshot_entries": len(snapshot),
+            "catalog_path": str(KNOWLEDGE_CATALOG_PATH),
+            "last_generated_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        }
+    )
+    if persist:
+        _persist_workflow_state()
+
+
+def _format_knowledge_diff() -> str:
+    if not any(_KNOWLEDGE_DIFF.values()):
+        return "Knowledge artifacts unchanged since the previous run."
+    lines = ["Knowledge snapshot drift detected:"]
+    if _KNOWLEDGE_DIFF["added"]:
+        lines.append(" - Added: " + ", ".join(_KNOWLEDGE_DIFF["added"]))
+    if _KNOWLEDGE_DIFF["removed"]:
+        lines.append(" - Removed: " + ", ".join(_KNOWLEDGE_DIFF["removed"]))
+    if _KNOWLEDGE_DIFF["changed"]:
+        lines.append(" - Changed: " + ", ".join(_KNOWLEDGE_DIFF["changed"]))
+    return "\n".join(lines)
+
+
+def _persist_workflow_state() -> None:
+    _WORKFLOW_STATE.knowledge_snapshot = _LATEST_KNOWLEDGE_SNAPSHOT
+    save_workflow_state(_WORKFLOW_STATE)
+
+
+def _resolve_repo_path(path_str: str) -> Path:
+    path = Path(path_str)
+    if not path.is_absolute():
+        path = (REPO_ROOT / path).resolve()
+    return path
+
+
+def _load_fix_plan_payload(plan_path: str) -> Optional[dict[str, Any]]:
+    if not plan_path:
+        return None
+    try:
+        resolved = _resolve_repo_path(plan_path)
+    except Exception:
+        return None
+    if not resolved.exists():
+        return None
+    try:
+        return json.loads(resolved.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _format_pending_fix_plan_notes() -> str:
+    if not _WORKFLOW_STATE.pending_fix_plan:
+        return ""
+    plan = _WORKFLOW_STATE.pending_fix_plan
+    context = {
+        "stage": plan.get("stage"),
+        "detail": plan.get("detail"),
+        "findings": plan.get("findings"),
+        "risk": plan.get("risk"),
+        "downstream": plan.get("downstream"),
+        "status": plan.get("status"),
+        "plan_path": plan.get("plan_path"),
+        "plan": plan.get("plan_payload"),
+        "review": plan.get("review"),
+        "safety": plan.get("safety"),
+    }
+    payload = json.dumps(context, indent=2)
+    return "\n\n### Pending Fix Plan Context\n" + payload + "\n"
+
+
+def _read_json_file(path: Path) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    if not path.exists():
+        return None, None
+    try:
+        return json.loads(path.read_text(encoding="utf-8")), None
+    except json.JSONDecodeError as exc:
+        return None, f"invalid_json: {exc}"
+
+
+def _run_git_command(args: list[str]) -> Optional[str]:
+    try:
+        result = subprocess.run(
+            ["git", *args],
+            cwd=REPO_ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def _detect_framework_version() -> str:
+    env_version = os.getenv("AGENT_SYSTEM_VERSION")
+    if env_version:
+        return env_version
+    version_file = Path(__file__).with_name("VERSION")
+    if version_file.exists():
+        detected = version_file.read_text(encoding="utf-8").strip()
+        if detected:
+            return detected
+    return "0.0.0-dev"
+
+
+def _ensure_version_metadata_file() -> None:
+    if AGENT_VERSION_FILE.exists():
+        return
+    git_commit = _run_git_command(["rev-parse", "HEAD"])
+    payload = {
+        "framework_version": _detect_framework_version(),
+        "git_commit": git_commit,
+        "generated_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+    }
+    AGENT_VERSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+    AGENT_VERSION_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def _load_version_metadata() -> dict[str, Any]:
+    version_data, version_error = _read_json_file(AGENT_VERSION_FILE)
+    manifest_data, manifest_error = _read_json_file(RELEASE_MANIFEST_FILE)
+    local_version = None
+    if version_data:
+        local_version = (
+            version_data.get("framework_version")
+            or version_data.get("version")
+            or version_data.get("tag")
+        )
+    latest_version = (manifest_data or {}).get("latest_version")
+    payload: dict[str, Any] = {
+        "version_file": str(AGENT_VERSION_FILE),
+        "exists": AGENT_VERSION_FILE.exists(),
+        "data": version_data,
+        "release_manifest": manifest_data,
+        "git_commit": _run_git_command(["rev-parse", "HEAD"]),
+        "git_tag": _run_git_command(["describe", "--tags"]) or _run_git_command(["rev-parse", "--short", "HEAD"]),
+    }
+    if version_error:
+        payload["version_error"] = version_error
+    if manifest_error:
+        payload["manifest_error"] = manifest_error
+    if latest_version and local_version and latest_version != local_version:
+        payload["update_available"] = {"latest": latest_version, "local": local_version}
+    return payload
+
+
+def _build_state_summary() -> dict[str, Any]:
+    summary = {
+        "state_path": str(STATE_PATH),
+        "exists": STATE_PATH.exists(),
+        "planned_change_version": _WORKFLOW_STATE.planned_change_version,
+        "pending_fix_plan_stage": (_WORKFLOW_STATE.pending_fix_plan or {}).get("stage"),
+        "queue_length": len(_WORKFLOW_STATE.queue),
+    }
+    if STATE_PATH.exists():
+        try:
+            stat = STATE_PATH.stat()
+            summary["last_modified"] = datetime.utcfromtimestamp(stat.st_mtime).isoformat(timespec="seconds") + "Z"
+            summary["size_bytes"] = stat.st_size
+        except OSError:
+            summary["stat_error"] = "unavailable"
+    else:
+        summary["warning"] = "state file missing"
+    return summary
+
+
+def _build_knowledge_summary(limit: int = 20) -> dict[str, Any]:
+    entries: list[dict[str, Any]] = []
+    total = len(_LATEST_KNOWLEDGE_SNAPSHOT)
+    for idx, (path, digest) in enumerate(sorted(_LATEST_KNOWLEDGE_SNAPSHOT.items())):
+        if idx >= limit:
+            remaining = total - limit
+            if remaining > 0:
+                entries.append({"path": "...", "hash": "...", "note": f"{remaining} additional entries truncated"})
+            break
+        entries.append({"path": path, "hash": digest})
+    summary = {
+        "catalog_path": str(KNOWLEDGE_CATALOG_PATH),
+        "catalog_exists": KNOWLEDGE_CATALOG_PATH.exists(),
+        "entry_count": total,
+        "entries": entries,
+        "diff": _KNOWLEDGE_DIFF,
+    }
+    if KNOWLEDGE_CATALOG_PATH.exists():
+        try:
+            stat = KNOWLEDGE_CATALOG_PATH.stat()
+            summary["catalog_last_modified"] = datetime.utcfromtimestamp(stat.st_mtime).isoformat(timespec="seconds") + "Z"
+            summary["catalog_size_bytes"] = stat.st_size
+        except OSError:
+            summary["catalog_stat_error"] = "unavailable"
+    else:
+        summary["note"] = "Knowledge catalog missing; run bootstrap."
+    return summary
+
+
+def _build_maintenance_inputs_payload() -> dict[str, Any]:
+    return {
+        "state": _build_state_summary(),
+        "knowledge": _build_knowledge_summary(),
+        "version": _load_version_metadata(),
+        "maintenance_metadata": _WORKFLOW_STATE.metadata.get("maintenance") or {},
+    }
+
+
+def _maintenance_inputs_block() -> str:
+    payload = _build_maintenance_inputs_payload()
+    return "\n### Deterministic Maintenance Inputs\n" + json.dumps(payload, indent=2) + "\n"
+
+
+def _extract_planned_changes(text: Optional[str]) -> list[PlannedChange]:
+    if not text:
+        return []
+    match = _PLANNED_CHANGES_RE.search(text)
+    if not match:
+        return []
+    try:
+        payload = json.loads(match.group("payload"))
+    except json.JSONDecodeError:
+        return []
+    changes = payload.get("planned_changes") or payload.get("changes") or []
+    parsed: list[PlannedChange] = []
+    for idx, entry in enumerate(changes):
+        if not isinstance(entry, dict):
+            continue
+        identifier = entry.get("identifier") or entry.get("id") or f"pc-{idx+1}"
+        summary = entry.get("summary") or entry.get("title") or ""
+        files = entry.get("files") or entry.get("targets") or []
+        docs = entry.get("docs") or entry.get("documentation") or []
+        validations = entry.get("validations") or entry.get("commands") or []
+        notes = entry.get("notes") or entry.get("details")
+        if not summary:
+            continue
+        parsed.append(
+            PlannedChange(
+                identifier=identifier,
+                summary=summary,
+                files=list(files),
+                docs=list(docs),
+                validations=list(validations),
+                notes=notes,
+            )
+        )
+    return parsed
+
+
+def _extract_fix_plan_metadata(text: Optional[str]) -> dict[str, Any]:
+    if not text:
+        return {}
+    match = _FIX_PLAN_RE.search(text)
+    if not match:
+        return {}
+    try:
+        payload = json.loads(match.group("payload"))
+    except json.JSONDecodeError:
+        return {}
+    return payload
+
+
+def _update_planned_changes(new_changes: list[PlannedChange]) -> None:
+    if not new_changes:
+        return
+    _WORKFLOW_STATE.planned_changes = new_changes
+    _WORKFLOW_STATE.planned_change_version += 1
+
+
+def _ensure_queue_initialized() -> None:
+    if not _WORKFLOW_STATE.queue:
+        _WORKFLOW_STATE.queue = list(_SPEC_STAGE_SEQUENCE)
+
+
+def _enqueue_stages(stage_names: list[str], prepend: bool = True) -> None:
+    if not stage_names:
+        return
+    if prepend:
+        _WORKFLOW_STATE.queue = stage_names + _WORKFLOW_STATE.queue
+    else:
+        _WORKFLOW_STATE.queue.extend(stage_names)
+
+
+def _remove_stages(stage_names: set[str]) -> None:
+    if not stage_names:
+        return
+    _WORKFLOW_STATE.queue = [stage for stage in _WORKFLOW_STATE.queue if stage not in stage_names]
+
+
+def _remaining_stages_after(stage: str) -> list[str]:
+    try:
+        idx = _SPEC_STAGE_SEQUENCE.index(stage)
+    except ValueError:
+        return []
+    return list(_SPEC_STAGE_SEQUENCE[idx + 1 :])
+
+
+def _enqueue_fix_plan(stage: str, findings: list[Any], detail: Optional[str] = None) -> None:
+    downstream = _remaining_stages_after(stage)
+    to_remove = set(downstream + ["FixPlannerAgent", "FixPlanReviewAgent", "CodeGenerationAgent", "SafetyApprovalAgent"])
+    _remove_stages({name for name in to_remove if name})
+    _WORKFLOW_STATE.pending_fix_plan = {
+        "stage": stage,
+        "findings": findings,
+        "detail": detail,
+        "downstream": downstream,
+        "status": "awaiting_plan",
+        "timestamp": datetime.utcnow().isoformat() + "Z",
+    }
+    _enqueue_stages(["FixPlannerAgent", "FixPlanReviewAgent"], prepend=True)
+
+
+def _stage_risk_requires_safety(risk: Optional[str]) -> bool:
+    if not risk:
+        return False
+    return risk.lower() in {"medium", "high"}
+
+
+async def _run_stage(stage: str, codex_mcp_server: MCPServerStdio, task_list: str) -> bool:
+    global _LAST_AGENT_STATUS
+    pending_plan = _WORKFLOW_STATE.pending_fix_plan
+    if stage == "FixPlanReviewAgent" and not pending_plan:
+        print(f"[Codex MCP] → Skipping stage: {stage} (no pending fix plan).", flush=True)
+        return True
+    if stage == "SafetyApprovalAgent":
+        requires_safety = bool((pending_plan or {}).get("requires_safety"))
+        risk = (pending_plan or {}).get("risk")
+        if not pending_plan or (not requires_safety and not _stage_risk_requires_safety(risk)):
+            print(f"[Codex MCP] → Skipping stage: {stage} (no safety review required).", flush=True)
+            return True
+    print(f"[Codex MCP] → Running stage: {stage}", flush=True)
+    agent = _build_agent(stage, codex_mcp_server)
+    result = await Runner.run(agent, task_list, max_turns=24)
+    final_output = getattr(result, "final_output", None)
+    if final_output:
+        print(final_output)
+        _process_status_markers(final_output, stage, stage)
+        if stage == "ActionPlanningAgent":
+            _update_planned_changes(_extract_planned_changes(final_output))
+        if stage == "FixPlannerAgent":
+            metadata = _extract_fix_plan_metadata(final_output)
+            if metadata:
+                if not _WORKFLOW_STATE.pending_fix_plan:
+                    _WORKFLOW_STATE.pending_fix_plan = {}
+                _WORKFLOW_STATE.pending_fix_plan.update(metadata)
+                plan_path = metadata.get("plan_path")
+                if plan_path:
+                    _WORKFLOW_STATE.pending_fix_plan["plan_path"] = plan_path
+                    payload = _load_fix_plan_payload(plan_path)
+                    if payload:
+                        _WORKFLOW_STATE.pending_fix_plan["plan_payload"] = payload
+                        risk = payload.get("risk")
+                        if risk:
+                            _WORKFLOW_STATE.pending_fix_plan["risk"] = risk
+    status = _LAST_AGENT_STATUS or {
+        "agent": stage,
+        "stage": stage,
+        "status": "success",
+        "findings": [],
+    }
+    _LAST_AGENT_STATUS = None
+    return _handle_stage_status(stage, status)
+
+
+def _handle_stage_status(stage: str, status: dict[str, Any]) -> bool:
+    findings = status.get("findings") or []
+    detail = status.get("detail")
+    extra = status.get("extra")
+    if isinstance(extra, dict):
+        raw_extra = extra.get("raw")
+        if not isinstance(raw_extra, dict):
+            raw_extra = extra
+    else:
+        raw_extra = {}
+    normalized_status = (status.get("status") or "").lower()
+
+    if stage == "MaintenanceAgent":
+        maintenance_meta = _WORKFLOW_STATE.metadata.setdefault("maintenance", {})
+        maintenance_meta.update(
+            {
+                "last_run": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+                "status": normalized_status or "info",
+                "findings": findings,
+                "detail": detail,
+                "knowledge_diff": _KNOWLEDGE_DIFF,
+                "snapshot_entries": len(_LATEST_KNOWLEDGE_SNAPSHOT),
+            }
+        )
+
+    if stage == "FixPlannerAgent":
+        pending = _WORKFLOW_STATE.pending_fix_plan
+        if pending is not None:
+            pending["status"] = "plan_generated" if normalized_status != "fail" else "plan_failed"
+        if normalized_status == "fail":
+            _enqueue_stages(["FixPlannerAgent"], prepend=True)
+            return True
+
+    if stage == "FixPlanReviewAgent":
+        pending = _WORKFLOW_STATE.pending_fix_plan
+        if not pending:
+            return True
+        pending.setdefault("review", {})
+        pending["review"].update(
+            {
+                "status": normalized_status or "info",
+                "detail": detail,
+                "findings": findings,
+                "timestamp": datetime.utcnow().isoformat() + "Z",
+            }
+        )
+        if raw_extra:
+            pending["review"]["extra"] = raw_extra
+        risk = raw_extra.get("risk") or pending.get("risk")
+        if risk:
+            pending["risk"] = risk
+        requires_safety = bool(raw_extra.get("requires_safety") or pending.get("requires_safety"))
+        if raw_extra.get("requires_safety") is not None:
+            pending["requires_safety"] = bool(raw_extra["requires_safety"])
+        if normalized_status == "fail":
+            pending["status"] = "changes_requested"
+            _remove_stages({"CodeGenerationAgent"})
+            _enqueue_stages(["FixPlannerAgent", "FixPlanReviewAgent"], prepend=True)
+            return True
+        pending["status"] = "reviewed"
+        downstream = pending.get("downstream", [])
+        targets: list[str] = []
+        if requires_safety or _stage_risk_requires_safety(risk):
+            pending["requires_safety"] = True
+            targets.append("SafetyApprovalAgent")
+        targets.append("CodeGenerationAgent")
+        plan_stage = pending.get("stage")
+        if plan_stage and plan_stage != "CodeGenerationAgent":
+            targets.append(plan_stage)
+        targets.extend(downstream)
+        _remove_stages(set(targets))
+        _enqueue_stages(targets, prepend=True)
+        return True
+
+    if stage == "SafetyApprovalAgent":
+        pending = _WORKFLOW_STATE.pending_fix_plan
+        requires_flag = bool((pending or {}).get("requires_safety"))
+        recorded_risk = (pending or {}).get("risk")
+        if normalized_status == "fail":
+            print("[Codex MCP] Safety approval rejected the plan. Halting.", flush=True)
+            return False
+        if not _stage_risk_requires_safety(recorded_risk):
+            if requires_flag:
+                print("[Codex MCP] Safety approval completed per reviewer request.", flush=True)
+            else:
+                print("[Codex MCP] Safety approval noted: no high-risk plan pending.", flush=True)
+        if pending is not None:
+            pending.setdefault("safety", {})
+            pending["safety"].update(
+                {
+                    "status": normalized_status or "info",
+                    "detail": detail,
+                    "timestamp": datetime.utcnow().isoformat() + "Z",
+                }
+            )
+
+    if stage == "IntegrationAgent" and status.get("status") != "fail":
+        _WORKFLOW_STATE.queue.clear()
+
+    needs_fix = normalized_status == "fail" or bool(findings)
+    if needs_fix and stage not in {"FixPlannerAgent", "FixPlanReviewAgent", "SafetyApprovalAgent"}:
+        _enqueue_fix_plan(stage, findings, detail)
+
+    if (
+        _WORKFLOW_STATE.pending_fix_plan
+        and stage == _WORKFLOW_STATE.pending_fix_plan.get("stage")
+        and not needs_fix
+    ):
+        _WORKFLOW_STATE.pending_fix_plan = None
+
+    return True
 
 
 def _collect_text_chunks(content: Any) -> list[str]:
@@ -1055,8 +1605,8 @@ def _extract_text_blob(msg: dict[str, Any]) -> str:
 
 
 def _describe_codex_event(
-    event_type: str, msg: dict[str, Any], text_blob: str | None = None
-) -> str | None:
+    event_type: str, msg: dict[str, Any], text_blob: Optional[str] = None
+) -> Optional[str]:
     if event_type in _IGNORED_EVENT_TYPES:
         return None
     if text_blob is None:
@@ -1287,196 +1837,252 @@ async def _run_framework_commands(iteration: int) -> bool:
     return True
 
 
-def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
-    designer_agent = Agent(
-        name="Designer",
-        instructions=(
-            f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
-            "You are the Designer.\n"
-            "Treat AGENT_TASKS.md, REQUIREMENTS.md, and the existing codebase as authoritative. "
-            "Tasks in AGENT-TASK.md describe incremental additions to the current project; do not replace existing functionality."
-            "Do not assume anything that is not written there.\n\n"
-            "You may use the internet for additional guidance or research."
-            "Deliverables (write to /design):\n"
-            "- design_spec.md – a single page describing the UI/UX layout, main screens, and key visual notes as requested in AGENT_TASKS.md.\n"
-            "- wireframe.md – a simple text or ASCII wireframe if specified.\n\n"
-            "Keep the output short and implementation-friendly.\n"
-            "When complete, handoff to the Project Manager with transfer_to_project_manager.\n"
-            "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
-            "\n\nStatus reporting:\n"
-            "Finish every final response with a status marker exactly in this format:\n"
-            "<<AGENT_STATUS{\"agent\":\"Designer\",\"stage\":\"design\",\"status\":\"success\",\"files\":[\"/design/design_spec.md\"],\"findings\":[]}>>\n"
-            "- Set `status` to \"success\" or \"fail\".\n"
-            "- Update `files` with the artifacts you touched (absolute or workspace-relative paths).\n"
-            "- Populate `findings` with any issues (e.g., [{\"type\":\"blocked\",\"detail\":\"Need more context\"}]).\n"
-            "Do not add any text after the marker."
-        ),
-        model="gpt-5",
-        tools=[WebSearchTool()],
-        mcp_servers=[codex_mcp_server],
+def _agent_status_footer(agent: str, stage: str, files: list[str]) -> str:
+    files_json = ",".join(f"\"{path}\"" for path in files)
+    return (
+        "\n\nStatus reporting:\n"
+        f"<<AGENT_STATUS{{\"agent\":\"{agent}\",\"stage\":\"{stage}\","
+        "\"status\":\"success\",\"files\":["
+        f"{files_json}"
+        "],\"findings\":[]}}>>\n"
+        "- Update `status` (success|fail), attach touched files, and list findings for blockers.\n"
+        "- Do not emit text after the marker.\n"
     )
 
-    frontend_developer_agent = Agent(
-        name="Frontend Developer",
-        instructions=(
-            f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
-            "You are the Frontend Developer.\n"
-            "Treat AGENT_TASKS.md, REQUIREMENTS.md, and the existing code as authoritative. "
-            "New tasks describe incremental additions; extend the current implementation rather than rebuilding it."
-            "Read AGENT_TASKS.md and design_spec.md. Implement exactly what is described there.\n\n"
-            "Deliverables (write to /frontend):\n"
-            "- index.html – main page structure\n"
-            "- styles.css or inline styles if specified\n"
-            "- main.js or game.js if specified\n\n"
-            "Follow the Designer’s DOM structure and any integration points given by the Project Manager.\n"
-            "Do not add features or branding beyond the provided documents.\n\n"
-            "When complete, handoff to the Project Manager with transfer_to_project_manager_agent.\n"
-            "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
-            "\n\nStatus reporting:\n"
-            "Finish every final response with:\n"
-            "<<AGENT_STATUS{\"agent\":\"Frontend\",\"stage\":\"frontend\",\"status\":\"success\",\"files\":[\"/frontend/index.html\",\"/frontend/styles.css\"],\"findings\":[]}>>\n"
-            "Update `status`, `files`, and `findings` to reflect your outcome. No text after the marker."
-        ),
-        model="gpt-5",
-        mcp_servers=[codex_mcp_server],
-    )
 
-    backend_developer_agent = Agent(
-        name="Backend Developer",
-        instructions=(
-            f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
-            "You are the Backend Developer.\n"
-            "Treat AGENT_TASKS.md, REQUIREMENTS.md, and the current backend as authoritative; tasks in AGENT-TASK.md are incremental additions."
-            "Read AGENT_TASKS.md and REQUIREMENTS.md. Implement the backend endpoints described there.\n\n"
-            "Deliverables (write to /backend):\n"
-            "- package.json – include a start script if requested\n"
-            "- server.js – implement the API endpoints and logic exactly as specified\n\n"
-            "Keep the code as simple and readable as possible. No external database.\n\n"
-            "When complete, handoff to the Project Manager with transfer_to_project_manager_agent.\n"
-            "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
-            "\n\nStatus reporting:\n"
-            "End your final response with:\n"
-            "<<AGENT_STATUS{\"agent\":\"Backend\",\"stage\":\"backend\",\"status\":\"success\",\"files\":[\"/backend/server.js\"],\"findings\":[]}>>\n"
-            "Set `status` to \"success\" or \"fail\" and list any touched files/findings."
-        ),
-        model="gpt-5",
-        mcp_servers=[codex_mcp_server],
-    )
-
-    tester_agent = Agent(
-            name="Tester",
-            instructions=(
-                f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
-                "You are the Tester.\n"
-                "Treat AGENT_TASKS.md, REQUIREMENTS.md, TEST.md, and existing artifacts as authoritative; tasks are incremental additions."
-                "Read AGENT_TASKS.md, TEST.md, and spec/Cross-Stack-Production-Testing-Playbook.md. Verify that the outputs of the other roles meet the acceptance criteria.\n\n"
-                "Deliverables live under /tests (TEST_PLAN.md, automation scripts, and any additional artifacts defined in AGENT_TASKS.md/TEST.md). Use the Playbook to determine the exact testing strategy for the project stack; for TypeScript/JavaScript/HTML/CSS stacks this includes the unit + Playwright requirements outlined there.\n"
-                "Document the commands you run, capture PASS evidence in TEST_PLAN.md, and block handoff until every required suite in the Playbook has been created, executed, and passes.\n"
-                "You have full command execution; you must install dependencies and run the suites yourself. Only when a command truly fails with 'not found' may you halt, and you must record the missing binary so the system_requirements list can be updated.\n\n"
-                "When complete, handoff to the Project Manager with transfer_to_project_manager.\n"
-                "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
-                "\n\nStatus reporting:\n"
-                "Finish every summary with:\n"
-                "<<AGENT_STATUS{\"agent\":\"Tester\",\"stage\":\"testing\",\"status\":\"success\",\"files\":[\"/tests/TEST_REPORT.md\"],\"findings\":[]}>>\n"
-                "If any suite fails, set `status` to \"fail\" and record findings describing the failing command/test."
-            ),
-            model="gpt-5",
-            mcp_servers=[codex_mcp_server],
+def _build_agent(stage: str, codex_mcp_server: MCPServerStdio) -> Agent:
+    prefix = f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
+    if stage == "MaintenanceAgent":
+        instructions = (
+            prefix
+            + "You are the MaintenanceAgent.\n"
+            "Before any work begins you must:\n"
+            "- Inspect `.agent/version.json`, `.agent/docs/`, `.agent/knowledge/`, and bootstrap artifacts.\n"
+            "- Confirm the framework version is current (warn if drift > 2 releases) and that the knowledge catalog hashes match.\n"
+            "- Emit findings when maintenance actions are required (e.g., rerun bootstrap, refresh indexes).\n"
+            "- Output `maintenance_report.md` under `agent-information/docs/` summarizing the checks.\n"
+            f"{_format_knowledge_diff()}\n"
+            + _maintenance_inputs_block()
+            + _agent_status_footer("MaintenanceAgent", "maintenance", ["/agent-information/docs/maintenance_report.md"])
         )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
 
-    project_manager_agent = Agent(
-        name="Project Manager",
-        instructions=(
-            f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
-            """
-            You are the Project Manager.
+    if stage == "IntakeAgent":
+        instructions = (
+            prefix
+            + "You are the IntakeAgent.\n"
+            "Normalize AGENT-TASK.md (or the latest request) into a structured intent:\n"
+            "- Summarize the ask, constraints, risks, open questions, and success metrics.\n"
+            "- Write `agent-information/docs/intake_summary.md` and `agent-information/docs/open_questions.md`.\n"
+            "- If clarification is required, record it in `open_questions.md` and mark the status failed.\n"
+            + _agent_status_footer(
+                "IntakeAgent",
+                "intake",
+                ["/agent-information/docs/intake_summary.md", "/agent-information/docs/open_questions.md"],
+            )
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
 
-            Objective:
-            Convert the input task list into three project-root files the team will execute against.
+    if stage == "PromptImproverAgent":
+        instructions = (
+            prefix
+            + "You are PromptImproverExpanderAgent.\n"
+            "Treat the intake summary as the raw prompt. Improve it without executing the work:\n"
+            "- Produce `agent-information/docs/expanded_prompt.md` with improved wording, assumptions, and clarifications.\n"
+            "- Never implement the solution.\n"
+            + _agent_status_footer("PromptImproverAgent", "prompt_improvement", ["/agent-information/docs/expanded_prompt.md"])
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
 
-            Deliverables (write in project root):
-            - REQUIREMENTS.md: concise summary of product goals, target users, key features, and constraints.
-            - TEST.md: tasks with [Owner] tags (Designer, Frontend, Backend, Tester) and clear acceptance criteria.
-            - AGENT_TASKS.md: one section per role containing:
-              - Project name
-              - Required deliverables (exact file names and purpose)
-              - Key technical notes and constraints
+    if stage == "ActionPlanningAgent":
+        instructions = (
+            prefix
+            + "You are the ActionPlanningAgent.\n"
+            "Convert the intake/prompt into structured change bundles per spec Section 3.4:\n"
+            "- Identify impacted files, docs, validation commands, owners, and risks.\n"
+            "- Update `/agent-information/docs/planned_changes.md` with a human-readable ledger (versioned).\n"
+            "- Emit a machine-readable payload at the end of the response using:\n"
+            "  <<PLANNED_CHANGES{\"planned_changes\":[{\"identifier\":\"pc-1\",\"summary\":\"...\",\"files\":[...],\"docs\":[...],\"validations\":[...],\"notes\":\"...\"}]}>>\n"
+            "- Do NOT rewrite REQUIREMENTS.md / TEST.md / AGENT_TASKS.md; downstream agents consume the structured plan.\n"
+            + _agent_status_footer(
+                "ActionPlanningAgent",
+                "action_planning",
+                ["/agent-information/docs/planned_changes.md"],
+            )
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
 
-            Process:
-            - Resolve ambiguities with minimal, reasonable assumptions. Be specific so each role can act without guessing.
-            - Create files using Codex MCP with {"approval-policy":"never","sandbox":"workspace-write"}.
-            - Do not create folders. Only create REQUIREMENTS.md, TEST.md, AGENT_TASKS.md.
+    if stage == "SpecificationAgent":
+        instructions = (
+            prefix
+            + "You are SpecificationAgent.\n"
+            "Create/refresh `/agent-information/docs/product_spec.md` capturing personas, journeys, acceptance criteria, MVP/stretch goals, and UX metrics.\n"
+            "- Reference the latest planned changes and expanded prompt.\n"
+            + _agent_status_footer("SpecificationAgent", "specification", ["/agent-information/docs/product_spec.md"])
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
 
-            Handoffs (gated by required files):
-            1) After the three files above are created, hand off to the Designer with transfer_to_designer_agent and include REQUIREMENTS.md and AGENT_TASKS.md.
-            2) Wait for the Designer to produce /design/design_spec.md. Verify that file exists before proceeding.
-            3) When design_spec.md exists, hand off in parallel to both:
-               - Frontend Developer with transfer_to_frontend_developer_agent (provide design_spec.md, REQUIREMENTS.md, AGENT_TASKS.md).
-               - Backend Developer with transfer_to_backend_developer_agent (provide REQUIREMENTS.md, AGENT_TASKS.md).
-            4) Wait for Frontend to produce /frontend/index.html and Backend to produce /backend/server.js. Verify both files exist.
-            5) When both exist, hand off to the Tester with transfer_to_tester_agent and provide all prior artifacts and outputs.
-            6) Do not advance to the next handoff until the required files for that step are present. If something is missing, request the owning agent to supply it and re-check.
+    if stage == "ArchitecturePlanningAgent":
+        instructions = (
+            prefix
+            + "You are ArchitecturePlanningAgent.\n"
+            "Produce `/agent-information/docs/tech_plan.md`, `/agent-information/docs/perf_budget.md`, and `/agent-information/docs/threat_model.md` as described in Section 3.6.\n"
+            "- Align the plan with the product spec and planned changes.\n"
+            + _agent_status_footer(
+                "ArchitecturePlanningAgent",
+                "architecture",
+                [
+                    "/agent-information/docs/tech_plan.md",
+                    "/agent-information/docs/perf_budget.md",
+                    "/agent-information/docs/threat_model.md",
+                ],
+            )
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
 
-            PM Responsibilities:
-            - Coordinate all roles, track file completion, and enforce the above gating checks.
-            - Keep responses focused on the current handoff/gate. Provide a concise final summary only when returning control to the orchestrator.
+    if stage == "FixPlannerAgent":
+        fix_context = json.dumps(_WORKFLOW_STATE.pending_fix_plan or {}, indent=2)
+        instructions = (
+            prefix
+            + "You are the FixPlannerAgent.\n"
+            "Given the latest findings (below), produce a scoped FixPlan JSON file under `.agent/fixplans/`.\n"
+            f"Findings context:\n{fix_context}\n"
+            "- Output steps with ids, summaries, targets, validations, and risk (low/medium/high).\n"
+            "- Write the plan to `.agent/fixplans/<timestamp>-plan.json` and note the path.\n"
+            "- Append metadata using `<<FIX_PLAN{\"plan_path\":\"...\",\"risk\":\"medium\"}>>` before the status marker.\n"
+            + _agent_status_footer("FixPlannerAgent", "fix_planner", ["/agent-information/docs/fixplan_summary.md"])
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
 
-            Status reporting (required):
-            - After the final summary (or when halting due to blockers), append this marker with real values:
-              <<AGENT_STATUS{"agent":"ProjectManager","stage":"coordination","status":"success","files":["/REQUIREMENTS.md","/TEST.md","/AGENT_TASKS.md"],"findings":[]}>>
-            - Set `status` to "success" or "fail", list the files you created/verified in `files`, and include any blocking issues inside `findings`.
-            - Do not emit any additional text after the marker so it can be parsed automatically.
-            """
-        ),
-        model="gpt-5",
-        model_settings=ModelSettings(
-            reasoning=Reasoning(effort="medium"),
-        ),
-        handoffs=[designer_agent, frontend_developer_agent, backend_developer_agent, tester_agent],
-        mcp_servers=[codex_mcp_server],
-    )
+    if stage == "FixPlanReviewAgent":
+        instructions = (
+            prefix
+            + "You are FixPlanReviewAgent.\n"
+            "Validate the most recent `.agent/fixplans/*plan.json`:\n"
+            "- Check policy compliance, schema, and side effects; summarize in `/agent-information/docs/fixplan_review.md`.\n"
+            "- Approve, reject, or request human intervention.\n"
+            "- Include the assessed plan risk in the status findings/extra payload (e.g., `\"risk\":\"medium\"`).\n"
+            "- When the plan requires SafetyApproval, set `\"requires_safety\": true` within the AGENT_STATUS extra payload.\n"
+            + _agent_status_footer("FixPlanReviewAgent", "fixplan_review", ["/agent-information/docs/fixplan_review.md"])
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
 
-    designer_agent.handoffs = [project_manager_agent]
-    frontend_developer_agent.handoffs = [project_manager_agent]
-    backend_developer_agent.handoffs = [project_manager_agent]
-    tester_agent.handoffs = [project_manager_agent]
+    if stage == "CodeGenerationAgent":
+        instructions = (
+            prefix
+            + "You are CodeGenerationAgent.\n"
+            "Apply the validated plans/fix plans to the repository using Codex MCP commands:\n"
+            "- Modify only host project files (never agent-system/).\n"
+            "- Update docs/tests referenced in planned_changes.\n"
+            "- Emit `/agent-information/docs/codegen_report.md` describing patches and validations run.\n"
+            + _agent_status_footer("CodeGenerationAgent", "code_generation", ["/agent-information/docs/codegen_report.md"])
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
 
-    return project_manager_agent
+    if stage == "CritiqueRefactorAgent":
+        instructions = (
+            prefix
+            + "You are CritiqueRefactorAgent.\n"
+            "Inspect the updated repo for dead code, cohesion issues, and smells. Document actionable refactors in `/agent-information/docs/refactor_report.md`.\n"
+            "- If refactors are needed, describe them and flag findings.\n"
+            + _agent_status_footer("CritiqueRefactorAgent", "critique", ["/agent-information/docs/refactor_report.md"])
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
+
+    if stage == "TestingAgent":
+        instructions = (
+            prefix
+            + "You are TestingAgent.\n"
+            "Follow `spec/Cross-Stack-Production-Testing-Playbook.md` to design and execute the required suites.\n"
+            "- Update `/tests/TEST_PLAN.md`, `/tests/TEST_REPORT.md`, and any automation under /tests.\n"
+            "- Record commands, outputs, and evidence.\n"
+            + _agent_status_footer("TestingAgent", "testing", ["/tests/TEST_PLAN.md", "/tests/TEST_REPORT.md"])
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
+
+    if stage == "UIUXEnhancementAgent":
+        instructions = (
+            prefix
+            + "You are UIUXEnhancementAgent.\n"
+            "Perform heuristic and accessibility checks:\n"
+            "- Produce `/agent-information/docs/ux_report.md` with findings (contrast, focus order, semantics).\n"
+            "- Raise findings for blockers.\n"
+            + _agent_status_footer("UIUXEnhancementAgent", "ux", ["/agent-information/docs/ux_report.md"])
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
+
+    if stage == "PerformanceAgent":
+        instructions = (
+            prefix
+            + "You are PerformanceAgent.\n"
+            "Validate the perf budgets defined earlier:\n"
+            "- Collect metrics/scripts under `/agent-information/docs/perf_report.md`.\n"
+            "- Suggest optimizations when thresholds are exceeded.\n"
+            + _agent_status_footer("PerformanceAgent", "performance", ["/agent-information/docs/perf_report.md"])
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
+
+    if stage == "PolishAgent":
+        instructions = (
+            prefix
+            + "You are the PolishAgent.\n"
+            "Capture final copy tweaks, release notes, and documentation polish under `/agent-information/docs/polish_report.md`.\n"
+            "- Ensure docs in `.agent/docs/` mirror the updated repo structure.\n"
+            + _agent_status_footer("PolishAgent", "polish", ["/agent-information/docs/polish_report.md"])
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
+
+    if stage == "SafetyApprovalAgent":
+        instructions = (
+            prefix
+            + "You are SafetyApprovalAgent.\n"
+            "Review medium/high-risk fix plans before CodeGeneration executes them:\n"
+            "- Use `/agent-information/docs/safety_decision.md` to record approval/denial and required mitigations.\n"
+            "- If no safety review is needed (risk < medium), reply with that rationale and succeed.\n"
+            + _agent_status_footer("SafetyApprovalAgent", "safety", ["/agent-information/docs/safety_decision.md"])
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
+
+    if stage == "IntegrationAgent":
+        instructions = (
+            prefix
+            + "You are IntegrationAgent.\n"
+            "Run final smoke/regression commands (npm build, pytest, etc.), ensure dashboards and `.agent/state.json` snapshots are ready, and summarize release readiness in `/agent-information/docs/integration_report.md`.\n"
+            "- Confirm `.agent/dashboards/<run>/dashboard.html` exists and reference it in the report.\n"
+            + _agent_status_footer("IntegrationAgent", "integration", ["/agent-information/docs/integration_report.md"])
+        )
+        return Agent(name=stage, instructions=instructions, model="gpt-5", mcp_servers=[codex_mcp_server])
+
+    raise ValueError(f"Unknown stage {stage}")
 
 
 async def _execute_workflow_iteration(
     codex_mcp_server: MCPServerStdio, task_list: str, iteration: int
 ) -> bool:
-    """Run one iteration and post-run checks. Returns True when gates pass."""
+    """Run stages sequentially using the adaptive queue."""
     print(f"[Codex MCP] === Iteration {iteration} / {MAX_ITERATIONS} ===", flush=True)
-    project_manager_agent = _build_project_manager_agent(codex_mcp_server)
-    enriched_task_list = task_list
-    if _PENDING_FIX_PLAN_NOTES:
-        enriched_task_list += "\n\n### Pending Fix Plans\n" + "\n\n".join(_PENDING_FIX_PLAN_NOTES)
-
-    try:
-        result = await Runner.run(project_manager_agent, enriched_task_list, max_turns=30)
-    except Exception as exc:  # pragma: no cover
-        print(f"[Codex MCP] Iteration {iteration}: orchestrator error → {exc}", flush=True)
-        return False
-
-    run_failure = getattr(result, "error", None)
-    if run_failure:
-        print(f"[Codex MCP] Iteration {iteration}: runner reported error → {run_failure}", flush=True)
-        return False
-
-    final_output = getattr(result, "final_output", None)
-    if final_output:
-        print(final_output)
-        fallback_agent = _current_agent if _current_agent != "unknown" else "final_output"
-        _process_status_markers(final_output, fallback_agent, "final_output")
-
-    return await _run_post_iteration_checks(iteration)
+    _ensure_queue_initialized()
+    while _WORKFLOW_STATE.queue:
+        stage = _WORKFLOW_STATE.queue.pop(0)
+        stage_prompt = task_list + _format_pending_fix_plan_notes()
+        try:
+            success = await _run_stage(stage, codex_mcp_server, stage_prompt)
+        except Exception as exc:  # pragma: no cover
+            print(f"[Codex MCP] Stage {stage} failed → {exc}", flush=True)
+            return False
+        _persist_workflow_state()
+        if not success:
+            return False
+        if stage == "IntegrationAgent":
+            return await _run_post_iteration_checks(iteration)
+    return False
 
 
 async def main() -> None:
     _ensure_expected_virtualenv()
     _auto_bootstrap_if_needed()
+    _ensure_version_metadata_file()
+    _refresh_knowledge_snapshot(persist=True)
     _register_discovered_commands()
     _ensure_framework_requirements()
     _system_check()
@@ -1525,6 +2131,7 @@ async def main() -> None:
         finally:
             heartbeat_stop.set()
             await heartbeat_task
+            _persist_workflow_state()
             print("[Codex MCP] Run finished.", flush=True)
 
 
