@@ -38,8 +38,9 @@ source agent-system/.venv/bin/activate && AGENT_SYSTEM_VERBOSE_LOGGING=1 python 
    python -m venv .venv
    source .venv/bin/activate
    pip install --upgrade pip
-   pip install openai agents httpx python-dotenv
+   pip install -r requirements.txt
    ```
+   The requirements file keeps the runner and helper tooling in sync (OpenAI `agents`, `mcp`, `httpx`, `aiohttp`, `python-dotenv`, etc.), so re-run it whenever this submodule is updated.
 2. Create a `.env` file with your proxy settings (sample):
    ```
    OPENAI_BASE_URL=https://openai-api-proxy.geo.arm.com/api/providers/openai/v1
@@ -94,6 +95,21 @@ source agent-system/.venv/bin/activate && AGENT_SYSTEM_VERBOSE_LOGGING=1 python 
    - Spawn `npx codex mcp-server` with the proxy-aware environment and stream Codex events to the terminal (look for `[Codex MCP] …` lines).
    - Require every role agent (Project Manager, Designer, Frontend, Backend, Tester) to append a status marker like `<<AGENT_STATUS{"agent":"Tester","stage":"testing","status":"fail","findings":[...] }>>` at the end of its response so the orchestrator can ingest structured findings automatically.
 3. Watch the live log to follow Codex’s reasoning, commands, patch applications, and final summary. When the run finishes, inspect `frontend/`, `backend`, `design`, and `tests` for updated artifacts. Deactivate the virtual environment (`deactivate`) if you no longer need it in the current shell.
+
+#### Live dashboard & human approvals
+
+- The orchestrator now brings up a lightweight dashboard at `http://$AGENT_SYSTEM_DASHBOARD_HOST:$AGENT_SYSTEM_DASHBOARD_PORT` (defaults to `127.0.0.1:8765`) as soon as `codex_mcp.py` starts. It streams the same `[Codex MCP]` log entries plus a list of pending approvals so you can supervise the workflow without tailing the terminal.
+- When the dashboard server starts you’ll see `[Dashboard] Live stream available at http://127.0.0.1:8765` logged in the terminal—open that URL in a browser to watch the run in real time. Update the layout/UX by editing `agent-system/agent-dashboard-template.html`; the server loads that file on demand instead of a baked-in HTML blob.
+- Whenever Codex emits an `elicitation/create` request (e.g., before `apply_patch`), the MCP client registers it under `.agent/approvals/pending.json`, appends a record to `.agent/logs/approvals.jsonl`, and pauses the queue until you either accept, decline, or cancel the change. Use the dashboard buttons or the CLI helper:
+  ```bash
+  python -m agent_system.cli approvals --list
+  python -m agent_system.cli approvals --accept <approval_id> [--note "..."]
+  python -m agent_system.cli approvals --decline <approval_id>
+  python -m agent_system.cli approvals --cancel <approval_id>
+  ```
+  The CLI simply calls the local dashboard API, so it works over SSH or inside tmux as long as the orchestrator is running.
+- Tune the listener with `AGENT_SYSTEM_DASHBOARD_HOST` / `AGENT_SYSTEM_DASHBOARD_PORT` (e.g., bind to `0.0.0.0` inside a devcontainer). By default the workflow waits indefinitely for a decision (`AGENT_APPROVAL_TIMEOUT_SECONDS=0`); set it to a positive number if you want unattended runs to auto-cancel after N seconds.
+- Every approval decision echoes to the dashboard stream and the JSONL log (including `codex_event_id` / `codex_mcp_tool_call_id`) so you can correlate actions with Codex telemetry or rerun decisions later if needed.
 
 ### Fix Planner Loopbacks
 

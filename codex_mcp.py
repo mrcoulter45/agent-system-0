@@ -17,6 +17,28 @@ from pathlib import Path
 from typing import Any, Optional
 
 try:
+    from mcp.types import ElicitRequestParams, ElicitResult
+except ImportError:  # pragma: no cover
+    if not os.getenv("AGENT_SYSTEM_TEST_MODE"):
+        raise
+
+    class ElicitRequestParams:  # type: ignore[no-redef]
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+        def model_dump(self) -> dict[str, Any]:
+            return dict(self.__dict__)
+
+        @property
+        def message(self) -> str:
+            return self.__dict__.get("message", "")
+
+    class ElicitResult:  # type: ignore[no-redef]
+        def __init__(self, action: str, content: Optional[dict[str, Any]] = None):
+            self.action = action
+            self.content = content
+
+try:
     from typing import Literal
 except ImportError:  # Python 3.7 compatibility
     from typing_extensions import Literal
@@ -86,18 +108,23 @@ else:
         HTTPX_AVAILABLE = False
         httpx = None  # type: ignore[assignment]
 
-if __package__:
-    from .workflow_state import (
-        PlannedChange,
-        WorkflowState,
-        capture_knowledge_snapshot,
-        KNOWLEDGE_CATALOG_PATH,
-        STATE_PATH,
-        load_workflow_state,
-        save_workflow_state,
-        write_knowledge_catalog,
-    )
-else:  # pragma: no cover - fallback for script/test loading
+try:
+    if __package__:
+        from .workflow_state import (  # type: ignore[import-not-found]
+            PlannedChange,
+            WorkflowState,
+            capture_knowledge_snapshot,
+            KNOWLEDGE_CATALOG_PATH,
+            STATE_PATH,
+            load_workflow_state,
+            save_workflow_state,
+            write_knowledge_catalog,
+        )
+        from .approvals import ApprovalManager  # type: ignore[import-not-found]
+        from .dashboard_server import DashboardRuntime  # type: ignore[import-not-found]
+    else:
+        raise ImportError
+except (ImportError, ValueError):  # pragma: no cover - fallback for script/test loading
     from workflow_state import (
         PlannedChange,
         WorkflowState,
@@ -108,6 +135,19 @@ else:  # pragma: no cover - fallback for script/test loading
         save_workflow_state,
         write_knowledge_catalog,
     )
+    from approvals import ApprovalManager
+    from dashboard_server import DashboardRuntime
+
+if os.getenv("AGENT_SYSTEM_TEST_MODE"):
+    AgentMCPServerStdio = None  # type: ignore[assignment]
+else:  # pragma: no cover - real runtime import
+    try:
+        if __package__:
+            from .mcp_client import AgentMCPServerStdio  # type: ignore[import-not-found]
+        else:
+            raise ImportError
+    except (ImportError, ValueError):
+        from mcp_client import AgentMCPServerStdio
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _ORIGINAL_CWD = Path.cwd().resolve()
@@ -566,6 +606,27 @@ def _persist_dashboard_entries() -> None:
     RUN_LOG_PATH.write_text(serialized + "\n")
 
 
+async def _start_dashboard_runtime() -> None:
+    global _APPROVAL_MANAGER, _DASHBOARD_RUNTIME
+    if _APPROVAL_MANAGER is None:
+        _APPROVAL_MANAGER = ApprovalManager(AGENT_ROOT)
+    if _DASHBOARD_RUNTIME is None:
+        _DASHBOARD_RUNTIME = DashboardRuntime(
+            _APPROVAL_MANAGER,
+            host=DASHBOARD_HOST,
+            port=DASHBOARD_PORT,
+            template_path=DASHBOARD_TEMPLATE_PATH,
+        )
+        await _DASHBOARD_RUNTIME.start()
+
+
+async def _stop_dashboard_runtime() -> None:
+    global _DASHBOARD_RUNTIME
+    if _DASHBOARD_RUNTIME is not None:
+        await _DASHBOARD_RUNTIME.stop()
+        _DASHBOARD_RUNTIME = None
+
+
 def _record_dashboard_event(event_type: str, summary: str, detail: Optional[dict[str, Any]] = None) -> None:
     entry = {
         "timestamp": _format_utc(timespec="seconds"),
@@ -576,6 +637,11 @@ def _record_dashboard_event(event_type: str, summary: str, detail: Optional[dict
     }
     _dashboard_entries.append(entry)
     _persist_dashboard_entries()
+    if _DASHBOARD_RUNTIME:
+        try:
+            _DASHBOARD_RUNTIME.publish_event({"type": "log", "detail": entry})
+        except Exception:  # pragma: no cover
+            pass
 
 
 def _log_agent_status(
@@ -990,6 +1056,9 @@ if os.getenv("AGENT_SYSTEM_TEST_MODE"):
     class MCPServerStdio:  # type: ignore[no-redef]
         pass
 
+    class AgentMCPServerStdio(MCPServerStdio):  # type: ignore[no-redef]
+        pass
+
     class RequestResponder:  # type: ignore[no-redef]
         def __init__(self, request=None):
             self.request = request
@@ -1014,6 +1083,8 @@ _LAST_AGENT_STATUS = None  # type: Optional[dict[str, Any]]
 _WORKFLOW_STATE: WorkflowState = load_workflow_state()
 _LATEST_KNOWLEDGE_SNAPSHOT: dict[str, str] = _WORKFLOW_STATE.knowledge_snapshot.copy()
 _KNOWLEDGE_DIFF: dict[str, list[str]] = {"added": [], "removed": [], "changed": []}
+_DASHBOARD_RUNTIME = None  # type: Optional[DashboardRuntime]
+_APPROVAL_MANAGER = None  # type: Optional[ApprovalManager]
 _SPEC_STAGE_SEQUENCE = [
     "MaintenanceAgent",
     "IntakeAgent",
@@ -1042,6 +1113,10 @@ _IGNORED_EVENT_TYPES = {
     "turn_diff",
     "exec_command_output_delta",
 }
+
+DASHBOARD_HOST = os.getenv("AGENT_SYSTEM_DASHBOARD_HOST", "127.0.0.1")
+DASHBOARD_PORT = int(os.getenv("AGENT_SYSTEM_DASHBOARD_PORT", "8765"))
+APPROVAL_TIMEOUT_SECONDS = int(os.getenv("AGENT_APPROVAL_TIMEOUT_SECONDS", "0"))
 
 
 def _summarize_text(text: Optional[str], limit: int = 160) -> str:
@@ -1157,6 +1232,36 @@ def _format_pending_fix_plan_notes() -> str:
     }
     payload = json.dumps(context, indent=2)
     return "\n\n### Pending Fix Plan Context\n" + payload + "\n"
+
+
+async def _handle_elicitation_request(params: ElicitRequestParams) -> ElicitResult:
+    manager = _APPROVAL_MANAGER
+    if manager is None:
+        return ElicitResult(action="cancel", content={"reason": "approval manager unavailable"})
+
+    payload = params.model_dump()
+    scenario = payload.get("codex_elicitation") or "unknown"
+    changes = payload.get("codex_changes") or {}
+
+    if scenario != "patch-approval":
+        return ElicitResult(action="decline", content={"reason": f"unsupported scenario {scenario}"})
+
+    approval, future = manager.register(payload, scenario=scenario, message=params.message, changes=changes)
+    timeout = APPROVAL_TIMEOUT_SECONDS if APPROVAL_TIMEOUT_SECONDS > 0 else None
+
+    try:
+        if timeout:
+            decision = await asyncio.wait_for(future, timeout=timeout)
+        else:
+            decision = await future
+    except asyncio.TimeoutError:
+        manager.fail(approval.approval_id, "approval timeout")
+        return ElicitResult(action="cancel", content={"reason": "approval timeout"})
+    except Exception as exc:  # pragma: no cover - defensive
+        manager.fail(approval.approval_id, str(exc))
+        return ElicitResult(action="cancel", content={"reason": "approval failure"})
+
+    return ElicitResult(action=decision, content={"approval_id": approval.approval_id})
 
 
 def _read_json_file(path: Path) -> tuple[Optional[dict[str, Any]], Optional[str]]:
@@ -1405,7 +1510,7 @@ def _stage_risk_requires_safety(risk: Optional[str]) -> bool:
     return risk.lower() in {"medium", "high"}
 
 
-async def _run_stage(stage: str, codex_mcp_server: MCPServerStdio, task_list: str) -> bool:
+async def _run_stage(stage: str, codex_mcp_server: AgentMCPServerStdio, task_list: str) -> bool:
     global _LAST_AGENT_STATUS
     pending_plan = _WORKFLOW_STATE.pending_fix_plan
     if stage == "FixPlanReviewAgent" and not pending_plan:
@@ -1867,7 +1972,7 @@ def _agent_status_footer(agent: str, stage: str, files: list[str]) -> str:
     )
 
 
-def _build_agent(stage: str, codex_mcp_server: MCPServerStdio) -> Agent:
+def _build_agent(stage: str, codex_mcp_server: AgentMCPServerStdio) -> Agent:
     prefix = f"""{RECOMMENDED_PROMPT_PREFIX}{PROJECT_CONTEXT_BLOCK}"""
     if stage == "MaintenanceAgent":
         instructions = (
@@ -2074,7 +2179,7 @@ def _build_agent(stage: str, codex_mcp_server: MCPServerStdio) -> Agent:
 
 
 async def _execute_workflow_iteration(
-    codex_mcp_server: MCPServerStdio, task_list: str, iteration: int
+    codex_mcp_server: AgentMCPServerStdio, task_list: str, iteration: int
 ) -> bool:
     """Run stages sequentially using the adaptive queue."""
     print(f"[Codex MCP] === Iteration {iteration} / {MAX_ITERATIONS} ===", flush=True)
@@ -2103,53 +2208,58 @@ async def main() -> None:
     _register_discovered_commands()
     _ensure_framework_requirements()
     _system_check()
+    await _start_dashboard_runtime()
     print("[Codex MCP] Launching MCP server…", flush=True)
-    async with MCPServerStdio(
-        name="Codex CLI",
-        params={
-            "command": "npx",
-            "args": [
-                "-y",
-                "codex",
-                "mcp-server",
-            ],
-            "env": _build_codex_env(),
-        },
-        client_session_timeout_seconds=360000,
-        message_handler=_log_codex_messages,
-    ) as codex_mcp_server:
-        print("[Codex MCP] MCP server ready; starting agents…", flush=True)
-        heartbeat_stop = asyncio.Event()
-        heartbeat_task = asyncio.create_task(_codex_heartbeat(heartbeat_stop))
+    try:
+        async with AgentMCPServerStdio(
+            name="Codex CLI",
+            params={
+                "command": "npx",
+                "args": [
+                    "-y",
+                    "codex",
+                    "mcp-server",
+                ],
+                "env": _build_codex_env(),
+            },
+            client_session_timeout_seconds=360000,
+            message_handler=_log_codex_messages,
+            elicitation_handler=_handle_elicitation_request,
+        ) as codex_mcp_server:
+            print("[Codex MCP] MCP server ready; starting agents…", flush=True)
+            heartbeat_stop = asyncio.Event()
+            heartbeat_task = asyncio.create_task(_codex_heartbeat(heartbeat_stop))
 
-        task_list = _load_task_list()
-        global _BASE_TASK_LIST
-        _BASE_TASK_LIST = task_list
-        try:
-            iteration_success = False
-            for iteration in range(1, MAX_ITERATIONS + 1):
-                iteration_success = await _execute_workflow_iteration(codex_mcp_server, task_list, iteration)
-                if iteration_success:
-                    break
-                if iteration < MAX_ITERATIONS:
+            task_list = _load_task_list()
+            global _BASE_TASK_LIST
+            _BASE_TASK_LIST = task_list
+            try:
+                iteration_success = False
+                for iteration in range(1, MAX_ITERATIONS + 1):
+                    iteration_success = await _execute_workflow_iteration(codex_mcp_server, task_list, iteration)
+                    if iteration_success:
+                        break
+                    if iteration < MAX_ITERATIONS:
+                        print(
+                            "[Codex MCP] Adaptive loopback triggered – re-running workflow to address outstanding findings.",
+                            flush=True,
+                        )
+                if not iteration_success:
                     print(
-                        "[Codex MCP] Adaptive loopback triggered – re-running workflow to address outstanding findings.",
+                        "[Codex MCP] Exhausted adaptive iterations without passing all gates. "
+                        "Please review the latest outputs and rerun after addressing blockers.",
                         flush=True,
                     )
-            if not iteration_success:
-                print(
-                    "[Codex MCP] Exhausted adaptive iterations without passing all gates. "
-                    "Please review the latest outputs and rerun after addressing blockers.",
-                    flush=True,
-                )
-            _append_run_index(RUN_ID)
-            _write_dashboard_html(RUN_ID)
-            _assert_project_layout_intact()
-        finally:
-            heartbeat_stop.set()
-            await heartbeat_task
-            _persist_workflow_state()
-            print("[Codex MCP] Run finished.", flush=True)
+                _append_run_index(RUN_ID)
+                _write_dashboard_html(RUN_ID)
+                _assert_project_layout_intact()
+            finally:
+                heartbeat_stop.set()
+                await heartbeat_task
+                _persist_workflow_state()
+                print("[Codex MCP] Run finished.", flush=True)
+    finally:
+        await _stop_dashboard_runtime()
 
 
 if __name__ == "__main__":

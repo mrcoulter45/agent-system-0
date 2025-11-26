@@ -319,3 +319,34 @@ def test_extract_text_blob_handles_list_payload(codex_mcp_module):
     text = codex_mcp_module._extract_text_blob(msg)
 
     assert text == "Hello World"
+
+
+def test_handle_elicitation_request_waits_for_decision(monkeypatch, codex_mcp_module, tmp_path):
+    manager = codex_mcp_module.ApprovalManager(tmp_path)
+    monkeypatch.setattr(codex_mcp_module, "_APPROVAL_MANAGER", manager)
+
+    params_payload = {
+        "codex_elicitation": "patch-approval",
+        "codex_changes": {"demo": {"before": "a", "after": "b"}},
+        "codex_event_id": "evt-123",
+        "codex_mcp_tool_call_id": "tool-999",
+        "message": "Apply patch?",
+    }
+
+    class DummyParams:
+        message = params_payload["message"]
+
+        def model_dump(self):
+            return params_payload
+
+    async def _exercise():
+        task = asyncio.create_task(codex_mcp_module._handle_elicitation_request(DummyParams()))
+        await asyncio.sleep(0)
+        pending = manager.list_pending()
+        assert pending
+        approval_id = pending[0]["approval_id"]
+        await manager.resolve(approval_id, "accept", actor="pytest")
+        return await task
+
+    result = asyncio.run(_exercise())
+    assert result.action == "accept"

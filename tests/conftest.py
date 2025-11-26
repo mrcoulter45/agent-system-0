@@ -36,5 +36,20 @@ def codex_mcp_module():
 
 
 @pytest.fixture(scope="session")
+def approvals_module():
+    return _load_module("agent_system_approvals", "approvals.py")
+
+
+@pytest.fixture(scope="session")
 def workflow_state_module():
     return _load_module("agent_system_workflow_state", "workflow_state.py")
+
+
+@pytest.fixture(scope="session")
+def dashboard_module():
+    return _load_module("agent_system_dashboard_server", "dashboard_server.py")
+
+
+@pytest.fixture(scope="session")
+def mcp_client_module():
+    return _load_module("agent_system_mcp_client", "mcp_client.py")
