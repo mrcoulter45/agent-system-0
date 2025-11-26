@@ -148,3 +148,53 @@ def test_handle_regression_runs_full_pipeline(monkeypatch, codex_mcp_module, tmp
 
     assert codex_mcp_module._PENDING_FIX_PLAN_NOTES
     assert any(tmp_path.iterdir())
+
+
+def test_process_status_markers(monkeypatch, codex_mcp_module):
+    captured = []
+
+    def fake_log(agent, stage, status, detail=None, findings=None, extra=None):
+        captured.append(
+            {
+                "agent": agent,
+                "stage": stage,
+                "status": status,
+                "detail": detail,
+                "findings": findings,
+                "extra": extra,
+            }
+        )
+
+    monkeypatch.setattr(codex_mcp_module, "_log_agent_status", fake_log)
+    text = (
+        'Some summary <<AGENT_STATUS{"agent":"Tester","stage":"testing","status":"success",'
+        '"files":["/tests/report.md"],"findings":[{"type":"note","detail":"all pass"}]}>> done'
+    )
+
+    codex_mcp_module._process_status_markers(text, "fallback", "stage")
+
+    assert captured
+    entry = captured[0]
+    assert entry["agent"] == "Tester"
+    assert entry["stage"] == "testing"
+    assert entry["status"] == "success"
+    assert entry["findings"] == [{"type": "note", "detail": "all pass"}]
+
+
+def test_extract_text_blob_handles_nested_items(codex_mcp_module):
+    msg = {
+        "item": {
+            "content": [
+                {"type": "output_text", "text": "Checkpoint"},
+                {
+                    "type": "output_text",
+                    "text": '<<AGENT_STATUS{"agent":"Designer","stage":"design","status":"success"}>>',
+                },
+            ]
+        }
+    }
+
+    text = codex_mcp_module._extract_text_blob(msg)
+
+    assert "Checkpoint" in text
+    assert "<<AGENT_STATUS" in text

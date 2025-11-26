@@ -20,7 +20,7 @@ repo-root/
 Run orchestration from the project root so Codex writes into the host folders (the `.agent/` directory is reserved for transient run artifacts and should remain git-ignored; persistent documentation belongs under `agent-information/`):
 
 ```bash
-python agent-system/codex_mcp.py
+source agent-system/.venv/bin/activate && AGENT_SYSTEM_VERBOSE_LOGGING=1 python agent-system/codex_mcp.py
 ```
 
 ### Prerequisites
@@ -70,9 +70,11 @@ python agent-system/codex_mcp.py
 ### Running the Agents
 
 > **Required invocation**  
-> Always activate the managed virtual environment (`source agent-system/.venv/bin/activate`) **and** run the workflow from the project root via `python agent-system/codex_mcp.py`. No other entrypoint or interpreter is supported. When using the Codex VS Code extension (or Codex CLI), instruct it to run exactly:  
-> `source agent-system/.venv/bin/activate && python agent-system/codex_mcp.py`  
-> Ensure your `~/.codex/config.toml` uses a generous `command_timeout_ms` (e.g., 3,600,000 ms = 1 hour) so Codex doesn’t kill long workflows. The runner snapshots the existing project layout up front and refuses to continue if any pre-existing root directory/file disappears mid-run. Set `AGENT_SYSTEM_ALLOW_LAYOUT_CHANGES=1` only when you truly intend to restructure the host project.
+> Always activate the managed virtual environment and run the orchestrator exactly as follows from the repo root:  
+> ```bash
+> source agent-system/.venv/bin/activate && AGENT_SYSTEM_VERBOSE_LOGGING=1 python agent-system/codex_mcp.py
+> ```  
+> The `AGENT_SYSTEM_VERBOSE_LOGGING=1` flag guarantees structured per-agent telemetry during every workflow. Avoid alternative entrypoints so the environment, logging, and governance hooks stay consistent. (A helper script still exists at `agent-system/RUN-AGENT-SYSTEM.sh`, but it simply wraps the command above.)
 
 0. In the project root, create (or update) `AGENT-TASK.md` with the incremental feature/fix you want added to the existing codebase. Each time you have new work, edit this file and rerun the workflow; the agents treat it as instructions to extend the current project rather than rebuild it.
 1. The runner automatically refreshes the bootstrap/knowledge catalog before every workflow so MaintenanceAgent always sees up-to-date context. You can still run it manually (or ask Codex to) when you want to inspect the artifacts yourself. The bootstrapper respects `.gitignore`, so only tracked/intended files are documented:
@@ -81,13 +83,17 @@ python agent-system/codex_mcp.py
    ```
    This generates `agent-information/bootstrap/project_profile.json`, `agent-information/bootstrap/context_index.json`, `agent-information/docs/bootstrap-report.md`, and a mirrored tree under `agent-information/docs/source/` containing prompt files (`README.prompt.md` for directories plus `<filename>.prompt.md` for every tracked file). When you later use Codex CLI or the Codex VS Code extension, feed these prompts to generate the human-readable README files for each directory and file. Commit the entire `agent-information/` directory so all contributors share the same context snapshot.
    _Need to skip the automatic refresh (e.g., during CI dry runs)? Set `AGENT_SYSTEM_AUTO_BOOTSTRAP=0` before running `codex_mcp.py`._
-2. Activate the virtual environment (`source agent-system/.venv/bin/activate` from the repo root, or `cd agent-system && source .venv/bin/activate`).
-3. From the project root, execute `python agent-system/codex_mcp.py`. The script will:
+2. From the project root, run:
+   ```bash
+   source agent-system/.venv/bin/activate && AGENT_SYSTEM_VERBOSE_LOGGING=1 python agent-system/codex_mcp.py
+   ```
+   (If you keep the same shell open for repeated runs, activate once and re-run only the `AGENT_SYSTEM_VERBOSE_LOGGING=1 python …` portion as needed.) The runner will:
    - Load `.env`, configure the OpenAI SDK to hit the proxy, and disable tracing.
    - Patch the MCP schema so Codex’s custom `codex/event` notifications are accepted.
    - Scan tests/tooling to auto-register command requirements (e.g., `node`, `npm`, `npx`, `playwright`, `jq`) in `.agent/system_requirements.json` and fail fast if they’re missing.
    - Spawn `npx codex mcp-server` with the proxy-aware environment and stream Codex events to the terminal (look for `[Codex MCP] …` lines).
-4. Watch the live log to follow Codex’s reasoning, commands, patch applications, and final summary. When the run finishes, inspect `frontend/`, `backend`, `design`, and `tests` for updated artifacts.
+   - Require every role agent (Project Manager, Designer, Frontend, Backend, Tester) to append a status marker like `<<AGENT_STATUS{"agent":"Tester","stage":"testing","status":"fail","findings":[...] }>>` at the end of its response so the orchestrator can ingest structured findings automatically.
+3. Watch the live log to follow Codex’s reasoning, commands, patch applications, and final summary. When the run finishes, inspect `frontend/`, `backend`, `design`, and `tests` for updated artifacts. Deactivate the virtual environment (`deactivate`) if you no longer need it in the current shell.
 
 ### Fix Planner Loopbacks
 
@@ -101,7 +107,7 @@ When you have another feature or fix to add:
 
 1. Update `AGENT-TASK.md` with the new incremental request (leave prior files untouched—the agents will read the existing repo to understand current state).
 2. Rerun `python agent-system/bootstrap_project.py` if you want fresh context snapshots and prompt files ahead of time (the orchestrator will refresh automatically, but manual runs help when you need to review the artifacts yourself).
-3. Run `python agent-system/codex_mcp.py` again. The Project Manager regenerates REQUIREMENTS.md / AGENT_TASKS.md / TEST.md for the new task and hands off to the other roles, treating the codebase as cumulative rather than a clean slate.
+3. Re-run `source agent-system/.venv/bin/activate && AGENT_SYSTEM_VERBOSE_LOGGING=1 python agent-system/codex_mcp.py`. The Project Manager regenerates REQUIREMENTS.md / AGENT_TASKS.md / TEST.md for the new task and hands off to the other roles, treating the codebase as cumulative rather than a clean slate.
 
 ### Troubleshooting
 
@@ -109,6 +115,7 @@ When you have another feature or fix to add:
 - **`Invalid API key` tracing warnings** — ensure `OPENAI_AGENTS_DISABLE_TRACING=true` is set before importing `agents` (already done in `codex_mcp.py`). For Codex itself, the script also exports `OTEL_SDK_DISABLED=true`.
 - **LLDB MCP failures** — keep `[mcp_servers.lldb].enabled = false` unless you have a local MCP-compatible debugger running.
 - **Need quieter/noisier logs** — tweak `_log_codex_messages()` in `codex_mcp.py` to filter or enrich the events emitted by Codex.
+- **Structured status logs** — set `AGENT_SYSTEM_VERBOSE_LOGGING=1` to forward the `agent_system` logger to stdout. Regardless of verbosity, every run appends structured JSON status entries to `.agent/logs/agent_status.jsonl`, so FixPlanner and telemetry tooling can parse per-agent findings without scraping free-form text.
 
 ### Testing the agent system
 
@@ -131,5 +138,5 @@ Detected commands are logged to `.agent/framework_commands.json`, required CLIs 
 
 ### Invocation shortcuts
 
-- **Terminal:** `python agent-system/codex_mcp.py`
-- **VS Code Codex extension:** open the repo and chat “please invoke agent-system/codex_mcp.py”.
+- **Terminal / CI / Codex:** `source agent-system/.venv/bin/activate && AGENT_SYSTEM_VERBOSE_LOGGING=1 python agent-system/codex_mcp.py`
+- **VS Code Codex extension:** open the repo and instruct it to run `source agent-system/.venv/bin/activate && AGENT_SYSTEM_VERBOSE_LOGGING=1 python agent-system/codex_mcp.py`.

@@ -63,6 +63,19 @@ sys.modules.setdefault("agent_system_frameworks", frameworks)
 assert FRAMEWORKS_SPEC.loader is not None
 FRAMEWORKS_SPEC.loader.exec_module(frameworks)
 
+LOGGING_SPEC = importlib.util.spec_from_file_location(
+    "agent_system_logging", Path(__file__).with_name("agent_logging.py")
+)
+agent_logging = importlib.util.module_from_spec(LOGGING_SPEC)
+sys.modules.setdefault("agent_system_logging", agent_logging)
+assert LOGGING_SPEC.loader is not None
+LOGGING_SPEC.loader.exec_module(agent_logging)
+
+if os.getenv("AGENT_SYSTEM_VERBOSE_LOGGING", "0").lower() in {"1", "true", "yes"}:
+    agent_logging.enable_verbose_stdout_logging()
+
+LOG = agent_logging.get_logger()
+
 HTTPX_AVAILABLE = True
 if os.getenv("AGENT_SYSTEM_TEST_MODE"):
     httpx = None  # type: ignore[assignment]
@@ -446,6 +459,7 @@ async def _run_safety_approval_agent(
 async def _handle_regression(iteration: int, failure_output: str) -> None:
     summary = _summarize_failure_output(failure_output)
     print("[Codex MCP] Regression detected; synthesizing FixPlan.", flush=True)
+    _log_agent_status("FixPlanner", "regression", "detected", summary, extra={"iteration": iteration})
     plan = await _run_fix_planner_agent(summary)
     review = await _run_fix_plan_review_agent(plan, summary)
     safety: SafetyApprovalDecision | None = None
@@ -453,11 +467,26 @@ async def _handle_regression(iteration: int, failure_output: str) -> None:
         print("[Codex MCP] FixPlan requires SafetyApproval review.", flush=True)
         safety = await _run_safety_approval_agent(plan, review, summary)
         if safety.status != "approved":
+            _log_agent_status(
+                "SafetyApproval",
+                "regression",
+                "rejected",
+                detail=safety.notes,
+                extra={"iteration": iteration},
+            )
             raise RuntimeError("SafetyApprovalAgent rejected the FixPlan; resolve manually before rerunning.")
     artifact = _record_fix_plan_artifacts(iteration, plan, review, safety, summary)
     note = _format_fix_plan_note(plan, review, safety, summary)
     _PENDING_FIX_PLAN_NOTES.append(note)
     print(f"[Codex MCP] FixPlan stored at {artifact}", flush=True)
+    _log_agent_status(
+        "FixPlanner",
+        "regression",
+        "planned",
+        detail=note,
+        findings=[{"summary": summary}],
+        extra={"artifact": str(artifact), "iteration": iteration},
+    )
 
 MAX_ITERATIONS = int(os.getenv("AGENT_SYSTEM_MAX_ITERATIONS", "3"))
 POST_RUN_TEST_SCRIPT = Path("tests/test.sh")
@@ -469,6 +498,7 @@ AGENT_TASK_FILE = REPO_ROOT / "AGENT-TASK.md"
 SYSTEM_REQUIREMENTS_FILE = AGENT_ROOT / "system_requirements.json"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
+STATUS_LOGGER = agent_logging.AgentStatusLogger(LOG_DIR / "agent_status.jsonl")
 RUN_ID = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
 RUN_START_TS = datetime.utcnow()
 RUN_LOG_PATH = LOG_DIR / f"{RUN_ID}.jsonl"
@@ -507,6 +537,56 @@ def _record_dashboard_event(event_type: str, summary: str, detail: dict[str, Any
     }
     _dashboard_entries.append(entry)
     _persist_dashboard_entries()
+
+
+def _log_agent_status(
+    agent: str,
+    stage: str,
+    status: str,
+    detail: str | None = None,
+    findings: list[dict[str, Any]] | None = None,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    global _current_agent
+    try:
+        if (not agent or agent == "unknown") and _current_agent != "unknown":
+            agent = _current_agent
+        STATUS_LOGGER.log(
+            agent=agent,
+            stage=stage,
+            status=status,
+            detail=detail,
+            findings=findings,
+            extra=extra,
+        )
+    except Exception:  # pragma: no cover
+        LOG.debug("Failed to write agent status entry.", exc_info=True)
+
+
+_STATUS_MARKER_RE = re.compile(r"<<AGENT_STATUS(?P<payload>\{.*?\})>>", re.DOTALL)
+
+
+def _process_status_markers(text: str | None, fallback_agent: str, fallback_stage: str) -> None:
+    if not text:
+        return
+    for match in _STATUS_MARKER_RE.finditer(text):
+        payload_text = match.group("payload")
+        try:
+            payload = json.loads(payload_text)
+        except json.JSONDecodeError:
+            LOG.debug("Failed to parse AGENT_STATUS payload: %s", payload_text)
+            continue
+        agent = payload.get("agent") or fallback_agent
+        stage = payload.get("stage") or fallback_stage
+        status = payload.get("status") or "info"
+        detail = payload.get("detail") or payload.get("message")
+        findings = payload.get("findings")
+        if not isinstance(findings, list):
+            findings = []
+        extra = payload.get("extra")
+        if not isinstance(extra, dict):
+            extra = {"raw": payload}
+        _log_agent_status(agent, stage, status, detail=detail, findings=findings, extra=extra)
 
 
 def _append_run_index(run_id: str) -> None:
@@ -878,6 +958,7 @@ else:  # pragma: no cover
     from openai.types.shared import Reasoning  # noqa: E402
 
 _last_codex_event = time.monotonic()
+_current_agent = "unknown"
 _IGNORED_EVENT_TYPES = {
     "raw_response_item",
     "token_count",
@@ -898,32 +979,88 @@ def _summarize_text(text: str | None, limit: int = 160) -> str:
     return collapsed if len(collapsed) <= limit else f"{collapsed[: limit - 1]}…"
 
 
+def _resolve_agent_name(msg: dict[str, Any] | None) -> str:
+    if not isinstance(msg, dict):
+        return "unknown"
+    for key in ("agent_name", "agentName", "agent", "agentId", "name"):
+        value = msg.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    stage = msg.get("stage")
+    if isinstance(stage, str) and stage.strip():
+        return stage.strip()
+    return "unknown"
+
+
+def _remember_agent(agent_name: str | None) -> None:
+    global _current_agent
+    if isinstance(agent_name, str):
+        normalized = agent_name.strip()
+        if normalized and normalized != "unknown":
+            _current_agent = normalized
+
+
+def _collect_text_chunks(content: Any) -> list[str]:
+    chunks: list[str] = []
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, str) and part:
+                chunks.append(part)
+            elif isinstance(part, dict):
+                text_value = part.get("text") or part.get("input_text")
+                if isinstance(text_value, str) and text_value:
+                    chunks.append(text_value)
+                else:
+                    nested = _collect_text_chunks(part.get("content"))
+                    if nested:
+                        chunks.extend(nested)
+            elif isinstance(part, list):
+                nested = _collect_text_chunks(part)
+                if nested:
+                    chunks.extend(nested)
+    return chunks
+
+
 def _extract_text_blob(msg: dict[str, Any]) -> str:
     if isinstance(msg.get("message"), str):
         return msg["message"]
     if isinstance(msg.get("summary"), str):
         return msg["summary"]
     content = msg.get("content")
-    if isinstance(content, list):
-        chunks: list[str] = []
-        for part in content:
-            if isinstance(part, dict):
-                if isinstance(part.get("text"), str):
-                    chunks.append(part["text"])
-                elif isinstance(part.get("input_text"), str):
-                    chunks.append(part["input_text"])
-        if chunks:
-            return " ".join(chunks)
+    content_chunks = _collect_text_chunks(content)
+    if content_chunks:
+        return " ".join(content_chunks)
+    item = msg.get("item")
+    if isinstance(item, dict):
+        for key in ("message", "summary", "text", "input_text"):
+            value = item.get(key)
+            if isinstance(value, str):
+                return value
+        item_chunks = _collect_text_chunks(item.get("content"))
+        if item_chunks:
+            return " ".join(item_chunks)
+    delta = msg.get("delta")
+    if isinstance(delta, dict):
+        for key in ("message", "summary", "text", "input_text"):
+            value = delta.get(key)
+            if isinstance(value, str):
+                return value
+        delta_chunks = _collect_text_chunks(delta.get("content"))
+        if delta_chunks:
+            return " ".join(delta_chunks)
     text = msg.get("text")
     if isinstance(text, str):
         return text
     return ""
 
 
-def _describe_codex_event(event_type: str, msg: dict[str, Any]) -> str | None:
+def _describe_codex_event(
+    event_type: str, msg: dict[str, Any], text_blob: str | None = None
+) -> str | None:
     if event_type in _IGNORED_EVENT_TYPES:
         return None
-    text_blob = _extract_text_blob(msg)
+    if text_blob is None:
+        text_blob = _extract_text_blob(msg)
     summarized = _summarize_text(text_blob)
 
     if event_type == "session_configured":
@@ -1006,6 +1143,7 @@ async def _log_codex_messages(
     message: RequestResponder | RootModel | Exception,
 ) -> None:  # pragma: no cover
     """Emit lightweight logs for Codex MCP traffic so runs aren't silent."""
+    global _current_agent
     _mark_codex_event()
     try:
         if isinstance(message, RequestResponder):
@@ -1030,7 +1168,13 @@ async def _log_codex_messages(
                 payload = getattr(root, "params", None)
                 msg = payload.msg if payload else {}
                 msg_type = msg.get("type", "unknown")
-                described = _describe_codex_event(msg_type, msg)
+                text_blob = _extract_text_blob(msg)
+                agent_name = _resolve_agent_name(msg)
+                if agent_name != "unknown":
+                    _remember_agent(agent_name)
+                agent_for_log = agent_name if agent_name != "unknown" else _current_agent
+                stage_name = msg.get("stage") or agent_for_log or msg_type
+                described = _describe_codex_event(msg_type, msg, text_blob=text_blob)
                 if described:
                     print(f"[Codex MCP] {described}", flush=True)
                     if msg_type in HANDOFF_EVENT_TYPES:
@@ -1039,12 +1183,19 @@ async def _log_codex_messages(
                             described,
                             {"payload": msg},
                         )
+                    _log_agent_status(agent_for_log or "unknown", stage_name or msg_type, "info", described, extra={"payload": msg})
                 else:
                     print(f"[Codex MCP] event: {msg_type}", flush=True)
+                    _log_agent_status("unknown", msg_type, "info", detail=msg.get("summary"))
             else:
                 print(f"[Codex MCP] <- notification: {method}", flush=True)
+            if method == "codex/event":
+                fallback_agent = agent_for_log or agent_name or _current_agent or "unknown"
+                stage = msg.get("stage") or msg_type or fallback_agent or "agent_message"
+                _process_status_markers(text_blob, fallback_agent, stage)
     except Exception as exc:  # pragma: no cover
         print(f"[Codex MCP] logging error: {exc}", flush=True)
+        _log_agent_status("Codex", "notification", "error", detail=str(exc))
 
 if os.getenv("AGENT_SYSTEM_TEST_MODE"):
     _mark_codex_event()
@@ -1058,6 +1209,7 @@ async def _run_post_iteration_checks(iteration: int) -> bool:
     """Run host-level validation (tests/test.sh) to decide if another iteration is needed."""
     if not POST_RUN_TEST_SCRIPT.exists():
         print(f"[Codex MCP] Iteration {iteration}: no tests/test.sh found; skipping post-run checks.", flush=True)
+        _log_agent_status("TestingAgent", "post-run-tests", "skipped", detail="tests/test.sh missing")
         return True
 
     print(f"[Codex MCP] Iteration {iteration}: running post-run test script {POST_RUN_TEST_SCRIPT}…", flush=True)
@@ -1078,9 +1230,17 @@ async def _run_post_iteration_checks(iteration: int) -> bool:
             "re-queueing agents per adaptive loop policy.",
             flush=True,
         )
+        _log_agent_status(
+            "TestingAgent",
+            "post-run-tests",
+            "failed",
+            detail=decoded_stdout,
+            extra={"iteration": iteration, "exit_code": proc.returncode},
+        )
         return False
 
     print(f"[Codex MCP] Iteration {iteration}: post-run tests passed.", flush=True)
+    _log_agent_status("TestingAgent", "post-run-tests", "passed", extra={"iteration": iteration})
     if not await _run_framework_commands(iteration):
         return False
     _PENDING_FIX_PLAN_NOTES.clear()
@@ -1108,8 +1268,22 @@ async def _run_framework_commands(iteration: int) -> bool:
                 f"[Codex MCP] {command.name} failed (exit {proc.returncode}); see {log_path} for details.",
                 flush=True,
             )
+            _log_agent_status(
+                command.framework,
+                command.name,
+                "failed",
+                detail=output,
+                extra={"log": str(log_path), "iteration": iteration},
+            )
             return False
         print(f"[Codex MCP] {command.name} passed; log saved to {log_path}", flush=True)
+        _log_agent_status(
+            command.framework,
+            command.name,
+            "passed",
+            detail=f"See {log_path}",
+            extra={"log": str(log_path), "iteration": iteration},
+        )
     return True
 
 
@@ -1129,6 +1303,13 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
             "Keep the output short and implementation-friendly.\n"
             "When complete, handoff to the Project Manager with transfer_to_project_manager.\n"
             "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
+            "\n\nStatus reporting:\n"
+            "Finish every final response with a status marker exactly in this format:\n"
+            "<<AGENT_STATUS{\"agent\":\"Designer\",\"stage\":\"design\",\"status\":\"success\",\"files\":[\"/design/design_spec.md\"],\"findings\":[]}>>\n"
+            "- Set `status` to \"success\" or \"fail\".\n"
+            "- Update `files` with the artifacts you touched (absolute or workspace-relative paths).\n"
+            "- Populate `findings` with any issues (e.g., [{\"type\":\"blocked\",\"detail\":\"Need more context\"}]).\n"
+            "Do not add any text after the marker."
         ),
         model="gpt-5",
         tools=[WebSearchTool()],
@@ -1151,6 +1332,10 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
             "Do not add features or branding beyond the provided documents.\n\n"
             "When complete, handoff to the Project Manager with transfer_to_project_manager_agent.\n"
             "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
+            "\n\nStatus reporting:\n"
+            "Finish every final response with:\n"
+            "<<AGENT_STATUS{\"agent\":\"Frontend\",\"stage\":\"frontend\",\"status\":\"success\",\"files\":[\"/frontend/index.html\",\"/frontend/styles.css\"],\"findings\":[]}>>\n"
+            "Update `status`, `files`, and `findings` to reflect your outcome. No text after the marker."
         ),
         model="gpt-5",
         mcp_servers=[codex_mcp_server],
@@ -1169,6 +1354,10 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
             "Keep the code as simple and readable as possible. No external database.\n\n"
             "When complete, handoff to the Project Manager with transfer_to_project_manager_agent.\n"
             "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
+            "\n\nStatus reporting:\n"
+            "End your final response with:\n"
+            "<<AGENT_STATUS{\"agent\":\"Backend\",\"stage\":\"backend\",\"status\":\"success\",\"files\":[\"/backend/server.js\"],\"findings\":[]}>>\n"
+            "Set `status` to \"success\" or \"fail\" and list any touched files/findings."
         ),
         model="gpt-5",
         mcp_servers=[codex_mcp_server],
@@ -1186,6 +1375,10 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
                 "You have full command execution; you must install dependencies and run the suites yourself. Only when a command truly fails with 'not found' may you halt, and you must record the missing binary so the system_requirements list can be updated.\n\n"
                 "When complete, handoff to the Project Manager with transfer_to_project_manager.\n"
                 "When creating files, call Codex MCP with {\"approval-policy\":\"never\",\"sandbox\":\"workspace-write\"}."
+                "\n\nStatus reporting:\n"
+                "Finish every summary with:\n"
+                "<<AGENT_STATUS{\"agent\":\"Tester\",\"stage\":\"testing\",\"status\":\"success\",\"files\":[\"/tests/TEST_REPORT.md\"],\"findings\":[]}>>\n"
+                "If any suite fails, set `status` to \"fail\" and record findings describing the failing command/test."
             ),
             model="gpt-5",
             mcp_servers=[codex_mcp_server],
@@ -1226,7 +1419,13 @@ def _build_project_manager_agent(codex_mcp_server: MCPServerStdio) -> Agent:
 
             PM Responsibilities:
             - Coordinate all roles, track file completion, and enforce the above gating checks.
-            - Do NOT respond with status updates. Just handoff to the next agent until the project is complete.
+            - Keep responses focused on the current handoff/gate. Provide a concise final summary only when returning control to the orchestrator.
+
+            Status reporting (required):
+            - After the final summary (or when halting due to blockers), append this marker with real values:
+              <<AGENT_STATUS{"agent":"ProjectManager","stage":"coordination","status":"success","files":["/REQUIREMENTS.md","/TEST.md","/AGENT_TASKS.md"],"findings":[]}>>
+            - Set `status` to "success" or "fail", list the files you created/verified in `files`, and include any blocking issues inside `findings`.
+            - Do not emit any additional text after the marker so it can be parsed automatically.
             """
         ),
         model="gpt-5",
@@ -1269,6 +1468,8 @@ async def _execute_workflow_iteration(
     final_output = getattr(result, "final_output", None)
     if final_output:
         print(final_output)
+        fallback_agent = _current_agent if _current_agent != "unknown" else "final_output"
+        _process_status_markers(final_output, fallback_agent, "final_output")
 
     return await _run_post_iteration_checks(iteration)
 
