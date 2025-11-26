@@ -3,6 +3,7 @@
 # Ignored stuff
 .venv
 info/
+agent_system/agent_system.egg-info/
 
 # compiled output
 /dist

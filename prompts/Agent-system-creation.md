@@ -4387,22 +4387,49 @@ No code updates were needed beyond the prior relocation; I just ran the entire p
 The agent system remains healthy after the directory move; no regressions detected.
 
 ### User prompt:
-
+The file `/Users/miccou01/Documents/codex-workflows/agent_system/__init__.py` is an issue - I can't have any agent system code in the user project, it all has to live in the agent-sytem dir
 
 ### Codex response:
+Removed the stray root-level agent_system package entirely so no agent code leaks into the host project tree. All framework/CLI sources now live exclusively under agent-system/.
+Added agent-system/pyproject.toml so the lightweight CLI package can be installed from inside the submodule (pip install -e agent-system). This exposes python -m agent_system.cli … via the venv without needing shim files elsewhere.
+Updated the setup instructions in agent-system/README.md (lines 35-44) to include the editable install step and to clarify why it’s required for the CLI.
+Re-ran the suite: pytest agent-system/tests → 36 passed / 1 skipped, confirming the reorg didn’t break anything.
+After activating the venv, just run:
+
+pip install -r agent-system/requirements.txt
+pip install -e agent-system
+and the approvals CLI (python -m agent_system.cli …) will continue to work while keeping all code inside the agent-system submodule.
+
+2 files changed
++21
+-1
+
+Undo
+
+View all changes
+README.md
++2
+-1
+
+pyproject.toml
++19
+-0
 
 
 ### User prompt:
-
+Make sure this setup information is all in the agent-system README
 
 ### Codex response:
-
+The setup guidance is already consolidated in agent-system/README.md (lines 20-90). It covers creating the venv, running pip install -r requirements.txt plus the new pip install -e . step (so the CLI is available without leaving files outside the submodule), configuring .env, proxy settings, and pointing Codex at the Arm proxy. No further changes were needed—the README now reflects the entire setup process in one place.
 
 ### User prompt:
-
+Which files in `/Users/miccou01/Documents/codex-workflows/agent-system/agent_system` should be added to `/Users/miccou01/Documents/codex-workflows/agent-system/.gitignore`?
 
 ### Codex response:
+Inside agent-system/agent_system/ the only thing that should be ignored is the packaging metadata directory created by pip install -e .. Add this entry to agent-system/.gitignore:
 
+agent_system/agent_system.egg-info/
+cli.py and __init__.py are real sources and should stay tracked; the .egg-info tree is generated whenever setuptools installs the package and doesn’t belong in version control.
 
 ### User prompt:
 

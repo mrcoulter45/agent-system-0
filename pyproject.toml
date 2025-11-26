@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-system"
+version = "0.1.0"
+description = "Codex MCP agent workflow CLI helpers"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+license = {text = "Proprietary"}
+
+[tool.setuptools]
+platforms = ["any"]
+
+[tool.setuptools.packages.find]
+where = ["agent_system"]
+include = ["agent_system*"]
