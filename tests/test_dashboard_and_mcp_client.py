@@ -15,7 +15,13 @@ def test_dashboard_runtime_requires_aiohttp(monkeypatch, dashboard_module, appro
     manager = approvals_module.ApprovalManager(tmp_path)
     template = _write_template(tmp_path)
     with pytest.raises(RuntimeError):
-        dashboard_module.DashboardRuntime(manager, template_path=template)
+        dashboard_module.DashboardRuntime(
+            manager,
+            template_path=template,
+            log_dir=tmp_path,
+            run_id="test-run",
+            log_index_path=tmp_path / "index.json",
+        )
 
 
 def test_dashboard_runtime_template_required(dashboard_module, approvals_module, tmp_path):
@@ -24,7 +30,13 @@ def test_dashboard_runtime_template_required(dashboard_module, approvals_module,
     manager = approvals_module.ApprovalManager(tmp_path)
     missing = tmp_path / "missing.html"
     with pytest.raises(FileNotFoundError):
-        dashboard_module.DashboardRuntime(manager, template_path=missing)
+        dashboard_module.DashboardRuntime(
+            manager,
+            template_path=missing,
+            log_dir=tmp_path,
+            run_id="test-run",
+            log_index_path=tmp_path / "index.json",
+        )
 
 
 def test_agent_mcp_server_elicitation_handler_delegates(monkeypatch, mcp_client_module):

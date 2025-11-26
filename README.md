@@ -41,7 +41,7 @@ source agent-system/.venv/bin/activate && AGENT_SYSTEM_VERBOSE_LOGGING=1 python 
    pip install -r requirements.txt
    pip install -e .
    ```
-   The requirements file keeps the runner and helper tooling in sync (OpenAI `agents`, `mcp`, `httpx`, `aiohttp`, `python-dotenv`, etc.), so re-run it whenever this submodule is updated. The editable install (`pip install -e .`) registers the lightweight `agent_system` package so `python -m agent_system.cli …` works without leaving stray shim files in the host project.
+   The requirements file keeps the runner and helper tooling in sync (OpenAI `agents`, `mcp`, `httpx`, `aiohttp`, `python-dotenv`, etc.), so re-run it whenever this submodule is updated. The editable install (`pip install -e .`) registers the lightweight `agent_system` package so `python -m agent_system.cli …` works without leaving stray shim files in the host project. Set `AGENT_SYSTEM_CODEX_MODEL` (defaults to `gpt-5.1-codex`) before running if you need to pin Codex to a specific GPT‑5 variant.
 2. Create a `.env` file with your proxy settings (sample):
    ```
    OPENAI_BASE_URL=https://openai-api-proxy.geo.arm.com/api/providers/openai/v1

@@ -146,7 +146,7 @@
       }
     </style>
   </head>
-  <body>
+    <body data-run-id="{{RUN_ID}}">
     <header>
       <h1>Agent Dashboard</h1>
       <p class="subtitle">Visual timeline of agent handoffs and execution summaries.</p>
@@ -168,31 +168,39 @@
         </div>
       </section>
     </main>
-    <footer>Logs: ./.agent/logs • Dashboard Run: {{RUN_ID}}</footer>
+    <footer>Logs: ./.agent/logs • Dashboard Run: <span id="footerRun">{{RUN_ID}}</span></footer>
     <script>
-      const LOG_BASE = "../../logs/";
-      const INDEX_PATH = "../../logs/index.json";
-      let currentRunId = "{{RUN_ID}}";
+      const LOGS_API = "/api/logs";
+      const RUN_DETAIL_URL = (id) => `${LOGS_API}/${encodeURIComponent(id)}`;
+      const INITIAL_RUN_ID = document.body.dataset.runId || "";
+      let currentRunId = INITIAL_RUN_ID;
+      let timelineEntries = [];
 
-      async function fetchText(path) {
-        const response = await fetch(path + "?cb=" + Date.now());
-        if (!response.ok) throw new Error("Unable to load " + path);
+      async function fetchJSON(url) {
+        const response = await fetch(`${url}?cb=${Date.now()}`);
+        if (!response.ok) throw new Error("Unable to load " + url);
+        return response.json();
+      }
+
+      async function fetchText(url) {
+        const response = await fetch(`${url}?cb=${Date.now()}`);
+        if (!response.ok) throw new Error("Unable to load " + url);
         return response.text();
       }
 
-      async function loadRuns() {
+      async function refreshRuns() {
         try {
-          const text = await fetchText(INDEX_PATH);
-          const runs = JSON.parse(text);
-          renderRunTabs(runs);
-          if (!runs.find((run) => run.run_id === currentRunId) && runs.length) {
-            currentRunId = runs[runs.length - 1].run_id;
+          const data = await fetchJSON(LOGS_API);
+          const runs = data.runs || [];
+          if (!currentRunId && data.active_run_id) {
+            currentRunId = data.active_run_id;
           }
+          renderRunTabs(runs);
           if (currentRunId) {
-            await loadLog(currentRunId);
+            await loadRunLog(currentRunId);
           }
         } catch (err) {
-          console.warn(err);
+          console.warn("Failed to load run index", err);
           renderRunTabs([]);
         }
       }
@@ -212,39 +220,42 @@
             currentRunId = run.run_id;
             document.querySelectorAll(".tabs button").forEach((el) => el.classList.remove("active"));
             button.classList.add("active");
-            await loadLog(currentRunId);
+            await loadRunLog(currentRunId);
           });
           tabs.appendChild(button);
         });
       }
 
-      async function loadLog(runId) {
+      async function loadRunLog(runId) {
         try {
-          const text = await fetchText(LOG_BASE + runId + ".jsonl");
-          const lines = text
+          const text = await fetchText(RUN_DETAIL_URL(runId));
+          timelineEntries = text
             .split("\n")
             .map((line) => line.trim())
-            .filter(Boolean);
-          const entries = lines.map((line) => JSON.parse(line));
-          renderTimeline(entries, runId);
+            .filter(Boolean)
+            .map((line) => JSON.parse(line));
+          renderTimeline();
         } catch (err) {
-          console.error(err);
+          console.error("Unable to load log", err);
         }
       }
 
-      function renderTimeline(entries, runId) {
+      function renderTimeline() {
         const timeline = document.getElementById("timeline");
         const meta = document.getElementById("meta");
+        const footerRun = document.getElementById("footerRun");
         timeline.innerHTML = "";
+        footerRun.textContent = currentRunId || "—";
+        meta.innerHTML = currentRunId
+          ? `<p><strong>Active Run:</strong> ${currentRunId}</p><p><strong>Events:</strong> ${timelineEntries.length}</p>`
+          : "<p>No active run.</p>";
 
-        meta.innerHTML = `<p><strong>Active Run:</strong> ${runId}</p><p><strong>Events:</strong> ${entries.length}</p>`;
-
-        if (!entries.length) {
+        if (!timelineEntries.length) {
           timeline.innerHTML = '<p class="empty-state">No events recorded yet.</p>';
           return;
         }
 
-        entries.forEach((entry) => {
+        timelineEntries.forEach((entry) => {
           const block = document.createElement("article");
           block.className = "entry";
           block.innerHTML = `
@@ -261,10 +272,16 @@
         });
       }
 
+      function appendEntry(entry) {
+        if (!entry || entry.run_id !== currentRunId) return;
+        timelineEntries.push(entry);
+        renderTimeline();
+      }
+
       document.getElementById("copyLog").addEventListener("click", async () => {
         if (!currentRunId) return;
         try {
-          const text = await fetchText(LOG_BASE + currentRunId + ".jsonl");
+          const text = await fetchText(RUN_DETAIL_URL(currentRunId));
           await navigator.clipboard.writeText(text);
           const button = document.getElementById("copyLog");
           const original = button.textContent;
@@ -275,8 +292,23 @@
         }
       });
 
-      loadRuns();
-      setInterval(loadRuns, 5000);
+      function wireEvents() {
+        const source = new EventSource("/events");
+        source.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            if (data.type === "log" && data.detail) {
+              appendEntry(data.detail);
+            }
+          } catch (err) {
+            console.error("Failed to handle SSE event", err);
+          }
+        };
+      }
+
+      refreshRuns();
+      setInterval(refreshRuns, 10000);
+      wireEvents();
     </script>
   </body>
 </html>

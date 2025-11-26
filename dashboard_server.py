@@ -30,6 +30,9 @@ class DashboardRuntime:
         port: int = 8765,
         *,
         template_path: Optional[Path | str] = None,
+        log_dir: Optional[Path] = None,
+        run_id: str = "",
+        log_index_path: Optional[Path] = None,
     ):
         if web is None:
             raise RuntimeError("aiohttp is required for the live dashboard. Install it in the agent-system venv.")
@@ -42,6 +45,9 @@ class DashboardRuntime:
         if not self._template_path.exists():
             raise FileNotFoundError(f"Dashboard template not found at {self._template_path}")
         self._template_cache: Optional[str] = None
+        self._log_dir = log_dir or Path(os.getcwd()) / ".agent" / "logs"
+        self._log_index = log_index_path or (self._log_dir / "index.json")
+        self._run_id = run_id
         self._app = web.Application()
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
@@ -54,6 +60,8 @@ class DashboardRuntime:
         self._app.router.add_get("/events", self._handle_events)
         self._app.router.add_get("/api/approvals", self._handle_list_approvals)
         self._app.router.add_post("/api/approvals/{approval_id}", self._handle_approval_action)
+        self._app.router.add_get("/api/logs", self._handle_list_logs)
+        self._app.router.add_get("/api/logs/{run_id}", self._handle_log_detail)
 
     async def start(self) -> None:
         if self._runner:
@@ -75,7 +83,8 @@ class DashboardRuntime:
     async def _handle_index(self, _request: web.Request) -> web.Response:
         if self._template_cache is None:
             self._template_cache = self._template_path.read_text(encoding="utf-8")
-        return web.Response(text=self._template_cache, content_type="text/html")
+        html = self._template_cache.replace("{{RUN_ID}}", self._run_id)
+        return web.Response(text=html, content_type="text/html")
 
     async def _handle_events(self, request: web.Request) -> web.StreamResponse:
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
@@ -136,3 +145,34 @@ class DashboardRuntime:
                 queue.put_nowait(event)
             except asyncio.QueueFull:  # pragma: no cover
                 pass
+
+    async def _handle_list_logs(self, _request: web.Request) -> web.Response:
+        runs = self._load_run_index()
+        return web.json_response(
+            {
+                "runs": runs,
+                "active_run_id": self._run_id,
+            }
+        )
+
+    async def _handle_log_detail(self, request: web.Request) -> web.Response:
+        run_id = request.match_info["run_id"]
+        log_path = self._log_dir / f"{run_id}.jsonl"
+        if not log_path.exists():
+            return web.json_response({"error": "run not found"}, status=404)
+        try:
+            text = log_path.read_text(encoding="utf-8")
+        except OSError:
+            return web.json_response({"error": "unable to read log"}, status=500)
+        return web.Response(text=text, content_type="text/plain")
+
+    def _load_run_index(self) -> list[dict[str, Any]]:
+        if not self._log_index.exists():
+            return []
+        try:
+            data = json.loads(self._log_index.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return []
+        if isinstance(data, list):
+            return data
+        return []

@@ -616,6 +616,9 @@ async def _start_dashboard_runtime() -> None:
             host=DASHBOARD_HOST,
             port=DASHBOARD_PORT,
             template_path=DASHBOARD_TEMPLATE_PATH,
+            log_dir=LOG_DIR,
+            run_id=RUN_ID,
+            log_index_path=LOG_INDEX_PATH,
         )
         await _DASHBOARD_RUNTIME.start()
 
@@ -965,6 +968,9 @@ def _build_codex_env() -> dict[str, str]:
     """Return the environment we want to pass into the Codex MCP subprocess."""
     env = dict(os.environ)
 
+    if CODEX_TARGET_MODEL:
+        env["CODEX_MODEL"] = CODEX_TARGET_MODEL
+
     base_url = env.get("OPENAI_BASE_URL")
     if base_url and not env.get("OPENAI_API_BASE"):
         env["OPENAI_API_BASE"] = base_url
@@ -1116,6 +1122,11 @@ _IGNORED_EVENT_TYPES = {
 
 DASHBOARD_HOST = os.getenv("AGENT_SYSTEM_DASHBOARD_HOST", "127.0.0.1")
 DASHBOARD_PORT = int(os.getenv("AGENT_SYSTEM_DASHBOARD_PORT", "8765"))
+CODEX_TARGET_MODEL = (
+    os.getenv("AGENT_SYSTEM_CODEX_MODEL")
+    or os.getenv("CODEX_MODEL")
+    or "gpt-5.1-codex"
+)
 APPROVAL_TIMEOUT_SECONDS = int(os.getenv("AGENT_APPROVAL_TIMEOUT_SECONDS", "0"))
 
 
@@ -2219,6 +2230,8 @@ async def main() -> None:
                     "-y",
                     "codex",
                     "mcp-server",
+                    "--model",
+                    CODEX_TARGET_MODEL,
                 ],
                 "env": _build_codex_env(),
             },

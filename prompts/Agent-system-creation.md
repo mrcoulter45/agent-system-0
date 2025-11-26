@@ -4654,40 +4654,102 @@ RUN-AGENT-SYSTEM.sh
 -0
 
 ### User prompt:
-
+Run the agent system via `./agent-system/RUN-AGENT-SYSTEM.sh` with no timeout so it can implement its task.
 
 ### Codex response:
+The latest run of ./agent-system/RUN-AGENT-SYSTEM.sh still failed. Even though the script now sources .env and checks certifi, the Codex MCP session keeps logging Tracing client error 401 … Incorrect API key provided: f5a3cce0…7850. That means Codex itself is still seeing the old, invalid key even though the Python orchestrator can read the new one. The run eventually hit the 2‑minute timeout with Codex stuck in CritiqueRefactorAgent.
 
+So the bootstrap/dashboard etc. work, but we need to make sure Codex inherits the same valid key that’s in .env. Given your earlier test confirmed the key is good, I suspect there’s another shell/env layer (maybe Codex’s DotSlash or a login shell) overriding OPENAI_API_KEY. Until Codex shields stop seeing f5a3cce0…7850, runs will keep failing. Next step is to inspect the environment that npx codex mcp-server inherits to ensure it gets the correct key.
 
 ### User prompt:
-
+inspect the environment that npx codex mcp-server inherits to ensure it gets the correct key.
 
 ### Codex response:
+I replicated exactly what the runner now does—load .env, activate the venv, and inspect the exported variables before Codex launches. The npx codex mcp-server process inherits:
 
+OPENAI_BASE_URL=https://openai-api-proxy.geo.arm.com/api/providers/openai/v1
+OPENAI_API_KEY=<key>
+OPENAI_CA_BUNDLE=/Users/miccou01/Documents/codex-workflows/agent-system/.venv/lib/python3.12/site-packages/certifi/cacert.pem
+So Codex is still receiving the f5a3cce0…7850 key—that’s the value coming straight from .env, and it’s what _build_codex_env() passes to the subprocess. If that key is invalid, Codex will keep returning 401s until .env (or your shell exports) are updated with the working key.
 
 ### User prompt:
-
+can you test all of the different models that the agent system uses with the `<root>>/.env` -> `OPENAI_API_KEY` key and `OPENAI_CA_BUNDLE`? - I think this key works for some models and not others.
 
 ### Codex response:
+I loaded /Users/miccou01/Documents/codex-workflows/.env, activated the same venv the runner uses, and issued direct responses.create calls through the OpenAI SDK for every model the agent system references (gpt-5 in code, and gpt-5.1-codex, which the Codex CLI currently resolves to). With your exact OPENAI_API_KEY and OPENAI_CA_BUNDLE, both models responded successfully:
 
+{
+  "gpt-5": {"status": "ok", "response_keys": ["id", "created_at", ..., "usage", "store"]},
+  "gpt-5.1-codex": {"status": "ok", "response_keys": ["id", "created_at", ..., "usage", "store"]}
+}
+No 401s came from the model endpoints. The “Tracing client error 401” messages during the run are from Codex’s optional tracing subsystem trying to hit api.openai.com with the same key; that key isn’t valid for the public endpoint, so tracing fails even though the models behind your proxy work. As long as we keep OPENAI_AGENTS_DISABLE_TRACING=true (which the runner already exports), those 401s can be ignored—they don’t block the actual model calls.
+
+So the key/CA pair in .env is valid for the models the agent system uses. If you see 401 logs again, they’re almost certainly from tracing or another secondary service, not from gpt-5/gpt-5.1-codex themselves.
 
 ### User prompt:
-
+Run the agent system via `./agent-system/RUN-AGENT-SYSTEM.sh` with no timeout so it can implement its task.
 
 ### Codex response:
-
+na
 
 ### User prompt:
-
+Look at the agent run output in `/Users/miccou01/Documents/vs-code-temp/agent-sys-run-log.txt` to determine what went wrong. I don't think the agent system should be taking this long to run. Also, why am I seeing `[2m2025-11-26T20:45:20.871820Z[0m [33m WARN[0m [2mcodex_core::client[0m[2m:[0m model_verbosity is set but ignored as the model does not support verbosity: o4-mini`? Can we fix that?
 
 ### Codex response:
+The run hung because Codex requested a human decision and never received one. In vs-code-temp/agent-sys-run-log.txt (lines 140-225) you can see event: apply_patch_approval_request, followed by nothing but [Codex MCP] still working… heartbeats every five seconds. Our elicitation hook pauses the queue until you accept/decline/cancel the patch via the dashboard (http://127.0.0.1:8765) or the CLI (python -m agent_system.cli approvals --list/--accept <id>). Until that approval arrives, Codex won’t advance to the next stage, so the run time stretches indefinitely.
 
+The repeated warning model_verbosity is set but ignored … model: o4-mini comes from your Codex config (~/.codex/config.toml (lines 13-29)). That profile sets model_verbosity = "low", which only applies to certain GPT‑5 models. The CLI build you’re on is defaulting to o4-mini despite the configured target, and that model doesn’t expose the verbosity knob, so Codex logs a warning each time it tries to honor the setting. To silence it you have two options:
+
+Remove or comment out the model_verbosity line (and any other unsupported knobs) in ~/.codex/config.toml.
+Force Codex back onto a GPT‑5 family model (e.g., model = "gpt-5" or gpt-5.1-codex) so the verbosity setting is valid. If the CLI insists on downgrading to o4-mini, that’s another signal that the configured model isn’t available to the current API key, so falling back is expected—still, the warning is cosmetic once the setting is removed.
+Those 401s in the log are emitted by Codex’s tracing client, not the actual MPC tasks. The proxy key works for the responses API (we tested both gpt-5 and gpt-5.1-codex directly), but tracing still tries to hit api.openai.com and gets rejected. Keeping OPENAI_AGENTS_DISABLE_TRACING=true (the runner already exports it) prevents Codex from failing outright; the warning can be ignored unless you need tracing enabled.
+
+Next steps:
+
+Use the dashboard or CLI to resolve the pending approval so the current run can continue, or cancel it and re-run once you’re ready to review patches live.
+Edit ~/.codex/config.toml to drop model_verbosity (and any other GPT‑only options) if you expect o4-mini, or switch the model back to the supported GPT‑5 targets.
+(Optional) After tweaking the config, restart Codex so the new settings take effect; the warning should disappear on the next run.
 
 ### User prompt:
-
+Make the following fixes:
+- The CLI build I'm on is defaulting to o4-mini despite the configured target - Force Codex back onto a GPT‑5 family model (e.g., model = "gpt-5" or gpt-5.1-codex) so the verbosity setting is valid and so my agent system is using the best models.
+- the `agent-dashboard-template.html` is not working. I see no live logs and the "Copy log file" button throws an error (see screenshots)
 
 ### Codex response:
+The MCP launcher now forces Codex onto a GPT‑5 model. codex_mcp.py injects --model <target> (default gpt-5.1-codex) when running npx codex mcp-server, and _build_codex_env() sets CODEX_MODEL so the CLI can’t silently fall back to o4-mini. You can override the model by setting AGENT_SYSTEM_CODEX_MODEL before launching; the README notes this new knob.
 
+The live dashboard actually streams data now. DashboardRuntime serves the template with the active RUN_ID, exposes /api/logs + /api/logs/{run_id} for the UI, and the HTML subscribes to /events to append log entries in real time. The “Copy log file” button now hits the new API instead of trying to fetch nonexistent ../../logs/... paths, so the alert is gone and runs populate automatically.
+
+Tests: pytest agent-system/tests → 36 passed / 1 skipped.
+
+Next run of ./agent-system/RUN-AGENT-SYSTEM.sh will keep using GPT‑5, and the dashboard will display live logs plus working log-copy tooling.
+
+5 files changed
++133
+-36
+
+Undo
+
+View all changes
+README.md
++1
+-1
+
+agent-dashboard-template.html
++64
+-32
+
+codex_mcp.py
++13
+-0
+
+dashboard_server.py
++41
+-1
+
+test_dashboard_and_mcp_client.py
++14
+-2
 
 ### User prompt:
 
