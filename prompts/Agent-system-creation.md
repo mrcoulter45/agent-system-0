@@ -3919,31 +3919,124 @@ python -m agent_system.cli run \
 But the local MCP runner already expects AGENT-TASK.md, so the quick path is: edit that file → run the script → review .agent/… outputs.
 
 ### User prompt:
-
+Run the agent system via `./agent-system/RUN-AGENT-SYSTEM.sh` so it can implement its task.
 
 ### Codex response:
+na
+
+### User prompt:
+After launching the agent system, I saw the following output:
+```
+$ /bin/zsh -lc ./agent-system/RUN-AGENT-SYSTEM.sh
+/Users/miccou01/Documents/codex-workflows/agent-system/codex_mcp.py:527: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  RUN_ID = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+/Users/miccou01/Documents/codex-workflows/agent-system/codex_mcp.py:528: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  RUN_START_TS = datetime.utcnow()
+[Codex MCP] Refreshing bootstrap/knowledge catalog via bootstrap_project.py...
+/Users/miccou01/Documents/codex-workflows/agent-system/bootstrap_project.py:244: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  "generated_at": datetime.utcnow().isoformat() + "Z",
+/Users/miccou01/Documents/codex-workflows/agent-system/bootstrap_project.py:218: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  f"- Generated: {datetime.utcnow().isoformat()}Z",
+Bootstrap complete. Artifacts stored under agent-information/bootstrap/ and agent-information/docs/
+/Users/miccou01/Documents/codex-workflows/agent-system/codex_mcp.py:1192: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  "generated_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+/Users/miccou01/Documents/codex-workflows/agent-system/codex_mcp.py:1081: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  "last_generated_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+[Codex MCP] Launching MCP serverâ¦
+[Codex MCP] MCP server ready; starting agentsâ¦
+[Codex MCP] === Iteration 1 / 3 ===
+[Codex MCP] â Running stage: MaintenanceAgent
+/Users/miccou01/Documents/codex-workflows/agent-system/codex_mcp.py:1237: DeprecationWarning: datetime.datetime.utcfromtimestamp() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.fromtimestamp(timestamp, datetime.UTC).
+  summary["last_modified"] = datetime.utcfromtimestamp(stat.st_mtime).isoformat(timespec="seconds") + "Z"
+/Users/miccou01/Documents/codex-workflows/agent-system/codex_mcp.py:1266: DeprecationWarning: datetime.datetime.utcfromtimestamp() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.fromtimestamp(timestamp, datetime.UTC).
+  summary["catalog_last_modified"] = datetime.utcfromtimestamp(stat.st_mtime).isoformat(timespec="seconds") + "Z"
+[2m2025-11-26T07:31:55.296665Z[0m [33m WARN[0m [2mcodex_mcp_server::message_processor[0m[2m:[0m Failed to convert notification: Unknown method: notifications/initialized
+[Codex MCP] still workingâ¦ (17s since last event)
+[Codex MCP] still workingâ¦ (22s since last event)
+[Codex MCP] still workingâ¦ (27s since last event)
+...
+```
+Is this an issue?
+
+### Codex response:
+Not necessarily—here’s what you’re seeing:
+
+Deprecation warnings (datetime.utcnow()/utcfromtimestamp()): Python 3.12+ marks those helpers as deprecated in favor of timezone-aware APIs. They don’t break anything, but we should eventually swap them for datetime.now(datetime.UTC) and datetime.fromtimestamp(..., datetime.UTC) to keep the code future-proof. They don’t block the run.
+
+notifications/initialized warning: The Codex MCP server emits a notification type our patched schema doesn’t recognize, so it logs the warning once. That’s harmless; Codex keeps processing messages afterward. If it becomes noisy we can widen _patch_codex_notifications to include that method.
+
+“still working…” heartbeat: That’s our watchdog printing every ~5 seconds when the MCP server hasn’t sent a message recently. MaintenanceAgent was likely still running (Codex taking longer than expected). As long as new events eventually arrive, it’s normal; if it sits indefinitely, then we’d dig into Codex logs.
+
+So there’s no immediate failure—just informational warnings plus deprecation notices. We can clean them up later, but they’re not blocking the workflow.
+
+### User prompt:
+Fix the following issue:
+'''
+Deprecation warnings (datetime.utcnow()/utcfromtimestamp()): Python 3.12+ marks those helpers as deprecated in favor of timezone-aware APIs. They don’t break anything, but we should eventually swap them for datetime.now(datetime.UTC) and datetime.fromtimestamp(..., datetime.UTC) to keep the code future-proof. They don’t block the run.
+'''
+
+### Codex response:
+Fix Summary
+
+Added central timezone-aware helpers so every Codex MCP timestamp now flows through _utc_now/_format_utc, eliminating the deprecated datetime.utcnow()/utcfromtimestamp() calls while preserving existing formats for run IDs, fix-plan artifacts, maintenance state, and queue bookkeeping (agent-system/codex_mcp.py (lines 190-201), agent-system/codex_mcp.py (lines 333-359), agent-system/codex_mcp.py (lines 1211-1294), agent-system/codex_mcp.py (lines 1388-1508)).
+Swapped the bootstrapper, workflow state catalog writer, and agent status logger over to the same timezone-aware API so all generated reports/logs share consistent Z-suffixed timestamps without warnings (agent-system/bootstrap_project.py (lines 20-249), agent-system/workflow_state.py (lines 70-90), agent-system/agent_logging.py (lines 6-54)).
+Testing
+
+pytest agent-system/tests/test_codex_mcp_utils.py
+4 files changed
++39
+-21
+
+Undo
+
+View all changes
+agent_logging.py
++2
+-2
+
+bootstrap_project.py
++7
+-3
+
+codex_mcp.py
++28
+-14
+
+workflow_state.py
++2
+-2
+
+### User prompt:
+Enhance the agent system's pytests to cover critical behaviors of the agent system (test `/Users/miccou01/Documents/codex-workflows/agent-system` *ONLY*)
+
+### Codex response:
+Tests Expanded
+
+Added a workflow-state module fixture so tests can import workflow_state.py without reloading other modules (agent-system/tests/conftest.py (lines 26-37)).
+Created agent-system/tests/test_workflow_state.py covering round-trip persistence, deterministic knowledge catalog generation, repo-relative hashing, and snapshot discovery of .agent/docs and .agent/knowledge content—core governance behaviors that now have regression protection.
+Verification
+
+pytest agent-system/tests
+These changes ensure the most critical persistence/knowledge-governance logic is exercised directly, reducing the chance of regressions when the orchestrator relies on those artifacts.
+
+2 files changed
++87
+-0
+
+Undo
+
+View all changes
+conftest.py
++5
+-0
+
+test_workflow_state.py
++82
+-0
 
 
 ### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
+Run the agent system via `./agent-system/RUN-AGENT-SYSTEM.sh` so it can implement its task.
 
 ### Codex response:
 

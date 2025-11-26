@@ -23,9 +23,13 @@ import os
 import subprocess
 import sys
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Sequence
+
+
+def _utc_isoformat() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def detect_repo_root(script_path: Path) -> Path:
@@ -215,7 +219,7 @@ def write_report(root: Path, languages: list[str], dirs: list[str], files_index:
     report = [
         "# Bootstrap Report",
         "",
-        f"- Generated: {datetime.utcnow().isoformat()}Z",
+        f"- Generated: {_utc_isoformat()}",
         f"- Project root: {root}",
         "",
         "## Languages Detected",
@@ -241,7 +245,7 @@ def bootstrap_project(project_root: Path) -> None:
     context_index = build_context_index(files[:200], project_root)
 
     project_profile = {
-        "generated_at": datetime.utcnow().isoformat() + "Z",
+        "generated_at": _utc_isoformat(),
         "project_root": str(project_root),
         "languages": languages,
         "top_directories": dirs,

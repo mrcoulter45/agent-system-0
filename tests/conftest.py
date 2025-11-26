@@ -33,3 +33,8 @@ def bootstrap_module():
 @pytest.fixture(scope="session")
 def codex_mcp_module():
     return _load_module("agent_system_codex_mcp", "codex_mcp.py")
+
+
+@pytest.fixture(scope="session")
+def workflow_state_module():
+    return _load_module("agent_system_workflow_state", "workflow_state.py")

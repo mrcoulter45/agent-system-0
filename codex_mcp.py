@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -187,6 +187,20 @@ PROJECT_CONTEXT_BLOCK = (
 )
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _format_utc(timespec: Optional[str] = None) -> str:
+    stamp = _utc_now()
+    iso = stamp.isoformat(timespec=timespec) if timespec else stamp.isoformat()
+    return iso.replace("+00:00", "Z")
+
+
+def _format_utc_from_timestamp(timestamp: float, timespec: str = "seconds") -> str:
+    return datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec=timespec).replace("+00:00", "Z")
+
+
 
 @dataclass
 class FixPlanStep:
@@ -319,7 +333,7 @@ def _record_fix_plan_artifacts(
     payload = {
         "run_id": RUN_ID,
         "iteration": iteration,
-        "generated_at": datetime.utcnow().isoformat() + "Z",
+        "generated_at": _format_utc(),
         "failure_excerpt": failure_excerpt,
         "plan": {
             "summary": plan.summary,
@@ -524,8 +538,8 @@ SYSTEM_REQUIREMENTS_FILE = AGENT_ROOT / "system_requirements.json"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
 STATUS_LOGGER = agent_logging.AgentStatusLogger(LOG_DIR / "agent_status.jsonl")
-RUN_ID = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
-RUN_START_TS = datetime.utcnow()
+RUN_ID = _utc_now().strftime("%Y%m%dT%H%M%SZ")
+RUN_START_TS = _utc_now()
 RUN_LOG_PATH = LOG_DIR / f"{RUN_ID}.jsonl"
 LOG_INDEX_PATH = LOG_DIR / "index.json"
 HANDOFF_EVENT_TYPES = {"handoff", "handoff_request", "transfer", "handoff_summary", "transfer_to_agent"}
@@ -554,7 +568,7 @@ def _persist_dashboard_entries() -> None:
 
 def _record_dashboard_event(event_type: str, summary: str, detail: Optional[dict[str, Any]] = None) -> None:
     entry = {
-        "timestamp": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "timestamp": _format_utc(timespec="seconds"),
         "run_id": RUN_ID,
         "event": event_type,
         "summary": summary,
@@ -631,7 +645,7 @@ def _append_run_index(run_id: str) -> None:
     record = {
         "run_id": run_id,
         "log": f"{run_id}.jsonl",
-        "timestamp": RUN_START_TS.isoformat(timespec="seconds") + "Z",
+        "timestamp": RUN_START_TS.isoformat(timespec="seconds").replace("+00:00", "Z"),
     }
     index: list[dict[str, Any]] = []
     if LOG_INDEX_PATH.exists():
@@ -1078,7 +1092,7 @@ def _refresh_knowledge_snapshot(persist: bool = False) -> None:
         {
             "last_snapshot_entries": len(snapshot),
             "catalog_path": str(KNOWLEDGE_CATALOG_PATH),
-            "last_generated_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+            "last_generated_at": _format_utc(timespec="seconds"),
         }
     )
     if persist:
@@ -1189,7 +1203,7 @@ def _ensure_version_metadata_file() -> None:
     payload = {
         "framework_version": _detect_framework_version(),
         "git_commit": git_commit,
-        "generated_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "generated_at": _format_utc(timespec="seconds"),
     }
     AGENT_VERSION_FILE.parent.mkdir(parents=True, exist_ok=True)
     AGENT_VERSION_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -1234,7 +1248,7 @@ def _build_state_summary() -> dict[str, Any]:
     if STATE_PATH.exists():
         try:
             stat = STATE_PATH.stat()
-            summary["last_modified"] = datetime.utcfromtimestamp(stat.st_mtime).isoformat(timespec="seconds") + "Z"
+            summary["last_modified"] = _format_utc_from_timestamp(stat.st_mtime)
             summary["size_bytes"] = stat.st_size
         except OSError:
             summary["stat_error"] = "unavailable"
@@ -1263,7 +1277,7 @@ def _build_knowledge_summary(limit: int = 20) -> dict[str, Any]:
     if KNOWLEDGE_CATALOG_PATH.exists():
         try:
             stat = KNOWLEDGE_CATALOG_PATH.stat()
-            summary["catalog_last_modified"] = datetime.utcfromtimestamp(stat.st_mtime).isoformat(timespec="seconds") + "Z"
+            summary["catalog_last_modified"] = _format_utc_from_timestamp(stat.st_mtime)
             summary["catalog_size_bytes"] = stat.st_size
         except OSError:
             summary["catalog_stat_error"] = "unavailable"
@@ -1380,7 +1394,7 @@ def _enqueue_fix_plan(stage: str, findings: list[Any], detail: Optional[str] = N
         "detail": detail,
         "downstream": downstream,
         "status": "awaiting_plan",
-        "timestamp": datetime.utcnow().isoformat() + "Z",
+        "timestamp": _format_utc(),
     }
     _enqueue_stages(["FixPlannerAgent", "FixPlanReviewAgent"], prepend=True)
 
@@ -1453,7 +1467,7 @@ def _handle_stage_status(stage: str, status: dict[str, Any]) -> bool:
         maintenance_meta = _WORKFLOW_STATE.metadata.setdefault("maintenance", {})
         maintenance_meta.update(
             {
-                "last_run": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+                "last_run": _format_utc(timespec="seconds"),
                 "status": normalized_status or "info",
                 "findings": findings,
                 "detail": detail,
@@ -1480,7 +1494,7 @@ def _handle_stage_status(stage: str, status: dict[str, Any]) -> bool:
                 "status": normalized_status or "info",
                 "detail": detail,
                 "findings": findings,
-                "timestamp": datetime.utcnow().isoformat() + "Z",
+                "timestamp": _format_utc(),
             }
         )
         if raw_extra:
@@ -1529,7 +1543,7 @@ def _handle_stage_status(stage: str, status: dict[str, Any]) -> bool:
                 {
                     "status": normalized_status or "info",
                     "detail": detail,
-                    "timestamp": datetime.utcnow().isoformat() + "Z",
+                    "timestamp": _format_utc(),
                 }
             )
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -83,7 +83,7 @@ def write_knowledge_catalog(snapshot: dict[str, str]) -> None:
         for path, digest in sorted(snapshot.items(), key=lambda item: item[0])
     ]
     payload = {
-        "generated_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "entries": entries,
         "entry_count": len(entries),
     }
