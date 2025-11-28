@@ -5589,10 +5589,85 @@ agent-dashboard-template.html
 -2
 
 ### User prompt:
+The dashboard functionality is close, but the cards are still out of order. Here is an example of how it should be structured:
+```
+Workflow Timeline
+STAGE
+2025-11-28T20:41:09Z
+MaintenanceAgent started
 
+Stage: MaintenanceAgent • Phase: started
+
+Agent Actions
+(12)
+**Assessing task simplicity**
+
+**Checking for directory existence**
+
+**Preparing to retrieve current timestamp**
+
+...
+
+STAGE
+2025-11-28T20:54:51Z
+MaintenanceAgent completed (822.44s)
+
+Stage: MaintenanceAgent • Phase: completed • Duration: 822.44s
+
+{
+  "success": true,
+  "detail": null,
+  "duration_seconds": 822.44
+}
+
+STAGE
+2025-11-28T20:54:51Z
+IntakeAgent started
+
+Stage: IntakeAgent • Phase: started
+
+Agent Actions
+(10)
+**Assessing task simplicity**
+
+**Checking for directory existence**
+
+**Preparing to retrieve current timestamp**
+
+...
+
+STAGE
+2025-11-28T20:54:51Z
+IntakeAgent completed (822.44s)
+
+Stage: IntakeAgent • Phase: completed • Duration: 822.44s
+
+{
+  "success": true,
+  "detail": null,
+  "duration_seconds": 810.44
+}
+
+
+```
+-> where *ALL* stages/actions/events logged for one agent should be in one single `<article class="entry"...` element
 
 ### Codex response:
+Rebuilt the dashboard’s data model so stage events, reasoning snippets, and other notifications are grouped when logs are parsed. We now track stageGroups (one per agent execution) plus optional misc entries, instead of mixing everything into a flat timeline.
+Stage entries render via renderStageEventBlock, which keeps the original timestamp/summary/duration/findings info but nests each agent’s start/stop (and any extra metadata) inside a single <article class="entry"> card.
+Reasoning/response events are stored alongside their stage group and shown in a collapsible “Agent Actions (N)” drawer embedded inside that same card, so the order mirrors the example you provided.
+Non-stage events (if any) still appear chronologically after the stage cards, and the header meta now reports the number of agent groups.
+Fixed the earlier JS errors by removing the orphaned renderActions() calls and introducing ingestEntry/resetTimelineState helpers to keep the log parser consistent.
+All changes are in agent-system/agent-dashboard-template.html; refresh the dashboard and each agent’s start/actions/finish (with duration) should now live inside one card in sequence.
 
+1 file changed
+
+Undo
+
+View all changes
+agent-dashboard-template.html
++197
+-81
 
 ### User prompt:
 
