@@ -277,6 +277,17 @@
         miscEntries = [];
       }
 
+      function countKnownAgents() {
+        const seen = new Set();
+        stageGroups.forEach((group) => {
+          const name = group.stage || "";
+          if (name && name !== "unknown") {
+            seen.add(name);
+          }
+        });
+        return seen.size;
+      }
+
       function createStageGroup(stageName, timestamp) {
         return {
           stage: stageName || "unknown",
@@ -417,8 +428,9 @@
         const footerRun = document.getElementById("footerRun");
         timeline.innerHTML = "";
         footerRun.textContent = currentRunId || "—";
+        const agentCount = countKnownAgents();
         meta.innerHTML = currentRunId
-          ? `<p><strong>Active Run:</strong> ${currentRunId}</p><p><strong>Agents:</strong> ${stageGroups.length}</p>`
+          ? `<p><strong>Active Run:</strong> ${currentRunId}</p><p><strong>Agents:</strong> ${agentCount}</p>`
           : "<p>No active run.</p>";
 
         const hasStages = stageGroups.length > 0;

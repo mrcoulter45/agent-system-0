@@ -5670,30 +5670,44 @@ agent-dashboard-template.html
 -81
 
 ### User prompt:
+Please analyze `/Users/miccou01/Documents/vs-code-temp/agent-sys-run-log.txt` to see if anything went wrong with the dashboard. It may not be capturing anything after the first agent. `/Users/miccou01/Documents/vs-code-temp/agent-sys-run-log.txt` contains the dashboard comntent and terminal system run logging.
 
+### Codex response:
+I dug through /Users/miccou01/Documents/vs-code-temp/agent-sys-run-log.txt and the dashboard is behaving exactly as the run log describes—the workflow never made it past the first agent, so there’s nothing else for the dashboard to render.
+
+The dashboard section (lines 3‑200) only contains one stage group: MaintenanceAgent started plus its reasoning/actions. There’s no subsequent “completed” event for Maintenance, and no entries for Intake/Planning/etc.
+The terminal portion at the end of the file confirms this: after [Codex MCP] → Running stage: MaintenanceAgent (line 373) the log shows a steady stream of reasoning deltas, but you never see Task complete or → Running stage: IntakeAgent. The run was still inside Maintenance when you stopped it, so no later agents were invoked.
+Because there were no stage-complete events or new stage-starts emitted, the dashboard couldn’t capture “agent stopped” cards or any downstream agents; it only had the Maintenance start + action feed to work with. If you need to verify the rest of the pipeline, let Maintenance finish (or restart after deleting .agent/state.json) and you should see additional stage cards appear for the later agents.
+
+### User prompt:
+The dashboard indicated `Agents: 2` - is that incorrect?
+
+### Codex response:
+Yes, that count is off. The run log shows only one real agent stage—MaintenanceAgent started—and never logs a completion or a hand‑off to Intake (the run stalled in Maintenance). The dashboard’s “Agents” figure simply reflects stageGroups.length in agent-dashboard-template.html (see ~L360), and because a placeholder group is created when an event arrives without a stage name (“unknown”), it ends up reporting 2 even though only one agent actually ran. So the underlying data only contains maintenance events; the second “agent” is just that empty placeholder.
+
+### User prompt:
+Let's account for `stage name (“unknown”)` and correct the agent count in the dashboard - if only one distinct, known agent has been seen, count should only be 1 - count should only increase if a different agent begins work.
+
+### Codex response:
+Adjusted the dashboard’s agent counter so it only reflects distinct, named agents and ignores placeholder “unknown” groups. The meta section now reports Agents: N where N counts unique stage names other than "unknown" (agent-system/agent-dashboard-template.html (lines 278-312)). Refresh the dashboard and you’ll see the number stay at 1 until a different agent actually starts.
+
+1 file changed
+
+Undo
+
+View all changes
+agent-dashboard-template.html
++13
+-1
+
+### User prompt:
+Also, let's try to shorten the run time of the initial `MaintenanceAgent`, it is taking WAY too long
 
 ### Codex response:
 
 
 ### User prompt:
 
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
 
 
 ### Codex response:
