@@ -5443,6 +5443,290 @@ agent-dashboard-template.html
 -8
 
 ### User prompt:
+In the dashboard, I like how it lists various actions an agent is doing like:
+```
+**Preparing to run user commands**
+...
+**Requesting more input**
+...
+**Listing documentation files**
+...
+**Advancing to next knowledge segment**
+```
+however, these actions should just be listed in a collapsable/expandable/hide-able list so they take up less space in the dashboard, they should not all have their own entry, eg:
+```
+STAGE
+2025-11-28T19:54:19Z
+unknown reasoning
+
+Stage: unknown • Phase: reasoning
+
+**Requesting more input**
+```
+Can you make this update to the dashboard?
+
+### Codex response:
+Collapsed the per-action flood into a dedicated “Agent Actions” drawer so the main timeline only shows high-level stage milestones. Reasoning/response events now populate that collapsible list (with timestamps and summaries) and are omitted from the primary feed. All text continues to be HTML-escaped, and the new UI section lives in agent-system/agent-dashboard-template.html (lines 200-390). Refresh the dashboard: stage transitions stay concise while the actions remain accessible via the toggle.
+
+1 file changed
+
+Undo
+
+View all changes
+agent-dashboard-template.html
++87
+-2
+
+### User prompt:
+In the agent actions, get rid of the action heading/time stamp - I only want the action `p` element. Also put the agent actions collapsible drawer inside of the article class=entry
+
+### Codex response:
+Dashboard now keeps the agent-action feed within the timeline’s article.entry structure instead of a separate panel. renderTimeline() inserts a dedicated entry containing a collapsible details block so it aligns with other timeline cards.
+
+Each action item is reduced to a single <p> containing only the action text—no extra headers or timestamps—per your request.
+
+When there are no timeline events and no actions, the timeline still shows the empty-state message; otherwise the drawer remains but can be collapsed to save space.
+
+Changes confined to agent-system/agent-dashboard-template.html. Refresh the dashboard to pick up the new layout.
+
+1 file changed
+
+Undo
+
+View all changes
+agent-dashboard-template.html
++36
+-34
+
+### User prompt:
+Dashboard is now not rendering the agent start/stop stages correctly, its only logging the actions. It needs to log when agents start, stop, and what each agent is doing with a total time spent once the agent finishes its part of the workflow.
+
+### Codex response:
+Fixed the dashboard regression so stage entries show again:
+
+renderTimeline() now renders agent stage cards first (start, stop, findings, duration), even when the actions drawer is present. If there are no stage events it still shows the empty-state message instead of only the action list.
+The “Agent Actions” drawer is appended after the stage entries so the timeline reflects the workflow order while still allowing you to collapse the action spam.
+All logic lives in agent-system/agent-dashboard-template.html; reload the dashboard and you’ll see start/stop entries with elapsed time plus the collapsible action list at the end.
+
+1 file changed
+
+Undo
+
+View all changes
+agent-dashboard-template.html
++40
+-41
+
+### User prompt:
+I'm getting these errors in the dashboard:
+```
+(index):333 Unable to load log ReferenceError: renderActions is not defined
+    at loadRunLog ((index):331:11)
+    at async refreshRuns ((index):284:13)
+loadRunLog @ (index):333
+await in loadRunLog
+refreshRuns @ (index):284
+await in refreshRuns
+(anonymous) @ (index):551Understand this error
+(index):287 Failed to load run index ReferenceError: renderActions is not defined
+    at loadRunLog ((index):338:11)
+    at async refreshRuns ((index):284:13)
+refreshRuns @ (index):287
+await in refreshRuns
+(anonymous) @ (index):551Understand this warning
+(index):333 Unable to load log ReferenceError: renderActions is not defined
+    at loadRunLog ((index):331:11)
+    at async refreshRuns ((index):284:13)
+loadRunLog @ (index):333
+await in loadRunLog
+refreshRuns @ (index):284
+setInterval
+(anonymous) @ (index):553Understand this error
+(index):287 Failed to load run index ReferenceError: renderActions is not defined
+    at loadRunLog ((index):338:11)
+    at async refreshRuns ((index):284:13)
+refreshRuns @ (index):287
+setInterval
+(anonymous) @ (index):553Understand this warning
+(index):333 Unable to load log ReferenceError: renderActions is not defined
+    at loadRunLog ((index):331:11)
+    at async refreshRuns ((index):284:13)
+loadRunLog @ (index):333
+await in loadRunLog
+refreshRuns @ (index):284
+setInterval
+(anonymous) @ (index):553Understand this error
+(index):287 Failed to load run index ReferenceError: renderActions is not defined
+    at loadRunLog ((index):338:11)
+    at async refreshRuns ((index):284:13)
+refreshRuns @ (index):287
+setInterval
+(anonymous) @ (index):553Understand this warning
+(index):333 Unable to load log ReferenceError: renderActions is not defined
+    at loadRunLog ((index):331:11)
+    at async refreshRuns ((index):284:13)
+loadRunLog @ (index):333
+await in loadRunLog
+refreshRuns @ (index):284
+setInterval
+(anonymous) @ (index):553Understand this error
+(index):287 Failed to load run index ReferenceError: renderActions is not defined
+    at loadRunLog ((index):338:11)
+    at async refreshRuns ((index):284:13)
+```
+and I am not seeing the "*agent started" card info
+
+### Codex response:
+Removed the stray renderActions() calls (the helper no longer exists), so the dashboard stops throwing “renderActions is not defined” and can load run logs again. Stage start/stop entries render through renderTimeline()—you’ll see each agent’s card (with duration when completed) followed by the collapsible Agent Actions drawer. No changes outside agent-system/agent-dashboard-template.html.
+
+1 file changed
+
+Undo
+
+View all changes
+agent-dashboard-template.html
++0
+-2
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
+
+
+### Codex response:
+
+
+### User prompt:
 
 
 ### Codex response:
@@ -5463,168 +5747,6 @@ critique_refactor ↺ code_generation ↻ critique_refactor
                                 └→ safety_approval ↺ (code_generation | architecture | action_planning) ↻ safety_approval
                                         └→ integration ↺ (code_generation | specification | architecture | action_planning) ↻ integration
 ```
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
-
-### Codex response:
-
-
-### User prompt:
-
 
 ### Codex response:
 

@@ -167,6 +167,30 @@
       .approval-card button:hover {
         background: rgba(56, 189, 248, 0.3);
       }
+      details.actions-panel {
+        margin-top: 1rem;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 0.75rem 1rem;
+        background: rgba(15, 23, 42, 0.6);
+      }
+      details.actions-panel summary {
+        cursor: pointer;
+        font-weight: 600;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .actions-list {
+        margin-top: 0.75rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.6rem;
+      }
+      .actions-list article {
+        border-left: 2px solid rgba(56, 189, 248, 0.5);
+        padding-left: 0.75rem;
+      }
       footer {
         text-align: center;
         padding: 1.5rem 0;
@@ -209,6 +233,7 @@
       const INITIAL_RUN_ID = document.body.dataset.runId || "";
       let currentRunId = INITIAL_RUN_ID;
       let timelineEntries = [];
+      let actionEntries = [];
       let pendingApprovals = {};
 
       const HTML_ESCAPE = {
@@ -235,6 +260,16 @@
         const response = await fetch(`${url}?cb=${Date.now()}`);
         if (!response.ok) throw new Error("Unable to load " + url);
         return response.text();
+      }
+
+      function captureActionEntry(entry) {
+        if (!entry || entry.event !== "stage") return false;
+        const detail = entry.detail || {};
+        const phase = detail.phase;
+        if (!phase || (phase !== "reasoning" && phase !== "response")) return false;
+        if (!detail.summary) return false;
+        actionEntries.push(entry);
+        return true;
       }
 
       async function refreshRuns() {
@@ -280,15 +315,23 @@
         const meta = document.getElementById("meta");
         try {
           const text = await fetchText(RUN_DETAIL_URL(runId));
-          timelineEntries = text
+          const parsed = text
             .split("\n")
             .map((line) => line.trim())
             .filter(Boolean)
             .map((line) => JSON.parse(line));
+          timelineEntries = [];
+          actionEntries = [];
+          parsed.forEach((entry) => {
+            if (!captureActionEntry(entry)) {
+              timelineEntries.push(entry);
+            }
+          });
           renderTimeline();
         } catch (err) {
           console.error("Unable to load log", err);
           timelineEntries = [];
+          actionEntries = [];
           timeline.innerHTML = `<p class="empty-state">Log unavailable (${err.message}).</p>`;
           meta.innerHTML = `<p><strong>Active Run:</strong> ${runId}</p><p class="empty-state">Waiting for log file…</p>`;
         }
@@ -305,45 +348,82 @@
           : "<p>No active run.</p>";
 
         if (!timelineEntries.length) {
-          timeline.innerHTML = '<p class="empty-state">No events recorded yet.</p>';
-          return;
+          if (!actionEntries.length) {
+            const empty = document.createElement("p");
+            empty.className = "empty-state";
+            empty.textContent = "No events recorded yet.";
+            timeline.appendChild(empty);
+          }
+        } else {
+          timelineEntries.forEach((entry) => {
+            const block = document.createElement("article");
+            block.className = "entry";
+            const title = escapeHtml(entry.event.replace(/_/g, " ").toUpperCase());
+            const detail = entry.detail || {};
+            let body = `<p>${escapeHtml(entry.summary)}</p>`;
+            if (detail.stage && detail.phase) {
+              const duration = detail.duration_seconds ? ` • <strong>Duration:</strong> ${detail.duration_seconds}s` : "";
+              body += `<p><strong>Stage:</strong> ${escapeHtml(detail.stage)} • <strong>Phase:</strong> ${escapeHtml(
+                detail.phase
+              )}${duration}</p>`;
+            }
+            if (detail.summary && detail.phase !== undefined) {
+              body += `<p>${escapeHtml(detail.summary)}</p>`;
+            }
+            if (detail.findings && Array.isArray(detail.findings) && detail.findings.length) {
+              body += `<p><strong>Findings:</strong></p><ul>${detail.findings
+                .map((f) => `<li>${escapeHtml(typeof f === "string" ? f : JSON.stringify(f))}</li>`)
+                .join("")}</ul>`;
+            }
+            const remainingDetail = { ...detail };
+            delete remainingDetail.stage;
+            delete remainingDetail.phase;
+            delete remainingDetail.summary;
+            delete remainingDetail.findings;
+            if (Object.keys(remainingDetail).length) {
+              body += `<pre>${escapeHtml(JSON.stringify(remainingDetail, null, 2))}</pre>`;
+            }
+            block.innerHTML = `
+              <h3>${title}</h3>
+              <time>${escapeHtml(entry.timestamp)}</time>
+              ${body}
+            `;
+            timeline.appendChild(block);
+          });
         }
 
-        timelineEntries.forEach((entry) => {
-          const block = document.createElement("article");
-          block.className = "entry";
-          const title = escapeHtml(entry.event.replace(/_/g, " ").toUpperCase());
-          const detail = entry.detail || {};
-          let body = `<p>${escapeHtml(entry.summary)}</p>`;
-          if (detail.stage && detail.phase) {
-            const duration = detail.duration_seconds ? ` • <strong>Duration:</strong> ${detail.duration_seconds}s` : "";
-            body += `<p><strong>Stage:</strong> ${escapeHtml(detail.stage)} • <strong>Phase:</strong> ${escapeHtml(
-              detail.phase
-            )}${duration}</p>`;
-          }
-          if (detail.summary && detail.phase !== undefined) {
-            body += `<p>${escapeHtml(detail.summary)}</p>`;
-          }
-          if (detail.findings && Array.isArray(detail.findings) && detail.findings.length) {
-            body += `<p><strong>Findings:</strong></p><ul>${detail.findings
-              .map((f) => `<li>${escapeHtml(typeof f === "string" ? f : JSON.stringify(f))}</li>`)
-              .join("")}</ul>`;
-          }
-          const remainingDetail = { ...detail };
-          delete remainingDetail.stage;
-          delete remainingDetail.phase;
-          delete remainingDetail.summary;
-          delete remainingDetail.findings;
-          if (Object.keys(remainingDetail).length) {
-            body += `<pre>${escapeHtml(JSON.stringify(remainingDetail, null, 2))}</pre>`;
-          }
-          block.innerHTML = `
-            <h3>${title}</h3>
-            <time>${entry.timestamp}</time>
-            ${body}
-          `;
-          timeline.appendChild(block);
-        });
+        const actionsEntry = buildActionsEntry();
+        if (actionsEntry) {
+          timeline.appendChild(actionsEntry);
+        }
+      }
+
+      function buildActionsEntry() {
+        const entry = document.createElement("article");
+        entry.className = "entry";
+        const details = document.createElement("details");
+        details.className = "actions-panel";
+        details.open = actionEntries.length > 0;
+        const summary = document.createElement("summary");
+        summary.innerHTML = `Agent Actions <span style="font-size: 0.85rem; color: var(--muted);">(${actionEntries.length})</span>`;
+        details.appendChild(summary);
+        const list = document.createElement("div");
+        list.className = "actions-list";
+        if (!actionEntries.length) {
+          list.innerHTML = '<p class="empty-state">No agent actions yet.</p>';
+        } else {
+          actionEntries.forEach((entry) => {
+            const detail = entry.detail || {};
+            const summaryText = detail.summary || entry.summary || "";
+            const p = document.createElement("p");
+            p.style.margin = "0";
+            p.textContent = summaryText;
+            list.appendChild(p);
+          });
+        }
+        details.appendChild(list);
+        entry.appendChild(details);
+        return entry;
       }
 
       function renderApprovals() {
@@ -401,6 +481,10 @@
 
       function appendEntry(entry) {
         if (!entry || entry.run_id !== currentRunId) return;
+        if (captureActionEntry(entry)) {
+          renderTimeline();
+          return;
+        }
         timelineEntries.push(entry);
         renderTimeline();
       }
