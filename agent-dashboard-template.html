@@ -211,6 +211,20 @@
       let timelineEntries = [];
       let pendingApprovals = {};
 
+      const HTML_ESCAPE = {
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+        "`": "&#96;",
+      };
+
+      function escapeHtml(input) {
+        if (input === null || input === undefined) return "";
+        return String(input).replace(/[&<>"'`]/g, (ch) => HTML_ESCAPE[ch] || ch);
+      }
+
       async function fetchJSON(url) {
         const response = await fetch(`${url}?cb=${Date.now()}`);
         if (!response.ok) throw new Error("Unable to load " + url);
@@ -298,19 +312,21 @@
         timelineEntries.forEach((entry) => {
           const block = document.createElement("article");
           block.className = "entry";
-          const title = entry.event.replace(/_/g, " ").toUpperCase();
+          const title = escapeHtml(entry.event.replace(/_/g, " ").toUpperCase());
           const detail = entry.detail || {};
-          let body = `<p>${entry.summary}</p>`;
+          let body = `<p>${escapeHtml(entry.summary)}</p>`;
           if (detail.stage && detail.phase) {
             const duration = detail.duration_seconds ? ` • <strong>Duration:</strong> ${detail.duration_seconds}s` : "";
-            body += `<p><strong>Stage:</strong> ${detail.stage} • <strong>Phase:</strong> ${detail.phase}${duration}</p>`;
+            body += `<p><strong>Stage:</strong> ${escapeHtml(detail.stage)} • <strong>Phase:</strong> ${escapeHtml(
+              detail.phase
+            )}${duration}</p>`;
           }
           if (detail.summary && detail.phase !== undefined) {
-            body += `<p>${detail.summary}</p>`;
+            body += `<p>${escapeHtml(detail.summary)}</p>`;
           }
           if (detail.findings && Array.isArray(detail.findings) && detail.findings.length) {
             body += `<p><strong>Findings:</strong></p><ul>${detail.findings
-              .map((f) => `<li>${typeof f === "string" ? f : JSON.stringify(f)}</li>`)
+              .map((f) => `<li>${escapeHtml(typeof f === "string" ? f : JSON.stringify(f))}</li>`)
               .join("")}</ul>`;
           }
           const remainingDetail = { ...detail };
@@ -319,7 +335,7 @@
           delete remainingDetail.summary;
           delete remainingDetail.findings;
           if (Object.keys(remainingDetail).length) {
-            body += `<pre>${JSON.stringify(remainingDetail, null, 2)}</pre>`;
+            body += `<pre>${escapeHtml(JSON.stringify(remainingDetail, null, 2))}</pre>`;
           }
           block.innerHTML = `
             <h3>${title}</h3>
@@ -343,10 +359,10 @@
           const card = document.createElement("div");
           card.className = "approval-card";
           const changes = approval.codex_changes
-            ? `<pre>${JSON.stringify(approval.codex_changes, null, 2)}</pre>`
+            ? `<pre>${escapeHtml(JSON.stringify(approval.codex_changes, null, 2))}</pre>`
             : "";
           card.innerHTML = `
-            <p><strong>${approval.scenario}</strong> — ${approval.message || "Approval required"}</p>
+            <p><strong>${escapeHtml(approval.scenario)}</strong> — ${escapeHtml(approval.message || "Approval required")}</p>
             ${changes}
             <div class="approval-actions">
               <button data-id="${approval.approval_id}" data-action="accept">Approve</button>

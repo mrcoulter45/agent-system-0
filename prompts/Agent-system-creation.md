@@ -5405,10 +5405,42 @@ Are these changes needed or can I revert them?
 Those changes in /Users/miccou01/Documents/codex were only compensating for our earlier bug where the agent system failed to include decision metadata in the elicitation result. We’ve fixed that in codex-workflows by returning decision/review_decision from _handle_elicitation_request (and by auto-approving safe patches/executions with the same schema), so the Codex MCP server no longer needs the defensive parsing logic you added. Go ahead and revert those diffs in codex-rs/mcp-server/src/exec_approval.rs and patch_approval.rs; the upstream behavior now matches the official protocol and works without that patch.
 
 ### User prompt:
+I'm getting these errors in the dashboard:
+```
 
+﻿
+7
+Error: <svg> attribute viewBox: Expected number, "\\\"0".
+
+(index):348 Error: <svg> attribute viewBox: Expected number, "\\\"0".
+(index):348 Error: <svg> attribute viewBox: Expected number, "\\\"0".
+(index):348 Error: <svg> attribute viewBox: Expected number, "\\\"0".
+(index):348 Error: <svg> attribute viewBox: Expected number, "\\\"0".
+(index):348 Error: <svg> attribute viewBox: Expected number, "\\\"0".
+(index):348 Error: <svg> attribute viewBox: Expected number, "\\\"0".
+(index):348 Error: <svg> attribute viewBox: Expected number, "\\\"0".
+7
+Error: <circle> attribute cx: Expected length, "\\\"32\\\"".
+7
+Error: <circle> attribute cy: Expected length, "\\\"32\\\"".
+7
+Error: <circle> attribute r: Expected length, "\\\"16\\\"".
+7
+Error: <line> attribute x1: Expected length, "\\\"32\\\"".
+```
+Can you fix this?
 
 ### Codex response:
+Escaped all dashboard-rendered text so embedded JSON no longer injects raw <svg> tags and triggers viewBox/circle errors. Added a small escapeHtml helper and wired it through the timeline entries, findings list, and approvals panel so everything is rendered as plain text (agent-system/agent-dashboard-template.html (lines 205-390)). Refresh the dashboard and the console should now stay clean.
 
+1 file changed
+
+Undo
+
+View all changes
+agent-dashboard-template.html
++24
+-8
 
 ### User prompt:
 
