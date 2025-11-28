@@ -593,6 +593,7 @@ _BASE_TASK_LIST: str = ""
 _FRAMEWORK_MANIFEST = AGENT_ROOT / "framework_commands.json"
 _FRAMEWORK_LOG_DIR = LOG_DIR / "framework"
 _FRAMEWORK_LOG_DIR.mkdir(parents=True, exist_ok=True)
+_STAGE_START_TIMES: dict[str, float] = {}
 
 
 _FRAMEWORK_COMMANDS = frameworks.detect_framework_commands(REPO_ROOT)
@@ -610,6 +611,8 @@ INTERACTIVE_APPROVALS_ENABLED = sys.stdin.isatty() and _is_truthy(
     os.getenv("AGENT_SYSTEM_INTERACTIVE_APPROVALS", "1")
 )
 AUTO_EXEC_APPROVAL_ENABLED = _is_truthy(os.getenv("AGENT_SYSTEM_AUTO_APPROVE_EXEC", "1"))
+DANGEROUS_PATCH_TYPES = {"delete"}
+AUTO_PATCH_APPROVAL_ENABLED = _is_truthy(os.getenv("AGENT_SYSTEM_AUTO_APPROVE_PATCH", "1"))
 DANGEROUS_EXEC_BINARIES = {"rm", "chmod", "chown"}
 INSTALL_BINARIES = {"pip", "pip3", "npm", "pnpm", "yarn", "node"}
 
@@ -668,6 +671,15 @@ def _record_dashboard_event(event_type: str, summary: str, detail: Optional[dict
 def _record_stage_event(stage: str, phase: str, detail: Optional[dict[str, Any]] = None) -> None:
     summary = f"{stage} {phase}"
     payload = {"stage": stage, "phase": phase, **(detail or {})}
+    if phase == "started":
+        _STAGE_START_TIMES[stage] = time.monotonic()
+    elif phase in {"completed", "failed"}:
+        start = _STAGE_START_TIMES.pop(stage, None)
+        if start is not None:
+            payload = dict(payload)
+            duration = round(time.monotonic() - start, 2)
+            payload["duration_seconds"] = duration
+            summary += f" ({duration}s)"
     _record_dashboard_event("stage", summary, payload)
 
 
@@ -1375,7 +1387,104 @@ def _maybe_auto_accept_exec(payload: dict[str, Any], changes: dict[str, Any]) ->
         + "\n",
         flush=True,
     )
-    return ElicitResult(action="accept", content={"auto": "exec"})
+    return ElicitResult(
+        action="accept",
+        content={
+            "auto": "exec",
+            "decision": "accept",
+            "review_decision": "approved",
+        },
+    )
+
+
+def _iter_patch_changes(changes: Any) -> list[tuple[str, dict[str, Any]]]:
+    entries: list[tuple[str, dict[str, Any]]] = []
+    if isinstance(changes, dict):
+        for path, change in changes.items():
+            entries.append((str(path), change if isinstance(change, dict) else {}))
+    elif isinstance(changes, list):
+        for item in changes:
+            if not isinstance(item, dict):
+                continue
+            path = item.get("path") or item.get("file") or item.get("target")
+            if not path:
+                continue
+            entries.append((str(path), item))
+    return entries
+
+
+def _format_patch_changes(changes: dict[str, Any] | list[Any]) -> str:
+    lines = []
+    for path, change in _iter_patch_changes(changes):
+        change_type = "unknown"
+        if isinstance(change, dict):
+            change_type = change.get("type", "unknown")
+        lines.append(f"{path}: {change_type}")
+    return "\n".join(lines)
+
+
+def _resolve_patch_path(path_str: str) -> Optional[Path]:
+    try:
+        path = Path(path_str)
+    except TypeError:
+        return None
+    if not path.is_absolute():
+        candidate = REPO_ROOT / path
+    else:
+        candidate = path
+    try:
+        return candidate.resolve(strict=False)
+    except FileNotFoundError:
+        return candidate
+
+
+def _path_within_repo(path: Path) -> bool:
+    try:
+        path.relative_to(REPO_ROOT)
+        return True
+    except ValueError:
+        return False
+
+
+def _requires_manual_patch(changes: Any) -> tuple[bool, Optional[str]]:
+    entries = _iter_patch_changes(changes)
+    if not entries:
+        return True, "no recognizable file changes"
+    for path_str, change in entries:
+        resolved = _resolve_patch_path(str(path_str))
+        if resolved is None:
+            return True, f"unresolvable path: {path_str}"
+        if not _path_within_repo(resolved):
+            return True, f"path outside repo root: {path_str}"
+        change_type = change.get("type") if isinstance(change, dict) else None
+        if change_type in DANGEROUS_PATCH_TYPES:
+            return True, f"change type '{change_type}' requires manual approval"
+    return False, None
+
+
+def _maybe_auto_accept_patch(payload: dict[str, Any], changes: Any) -> Optional[ElicitResult]:
+    if not AUTO_PATCH_APPROVAL_ENABLED:
+        return None
+    requires_manual, reason = _requires_manual_patch(changes)
+    if requires_manual:
+        if reason:
+            print(f"[Codex MCP] Patch auto-approval skipped: {reason}", flush=True)
+        return None
+    summary = _format_patch_changes(changes)
+    print(
+        "[Codex MCP] Auto-approved patch changes:\n"
+        + textwrap.indent(summary, "  ")
+        + "\n",
+        flush=True,
+    )
+    return ElicitResult(
+        action="accept",
+        content={
+            "auto": "patch",
+            "decision": "accept",
+            "review_decision": "approved",
+        },
+    )
 
 
 def _announce_approval_request(
@@ -1424,6 +1533,8 @@ async def _interactive_approval_prompt(
     ]
     if scenario == "exec-approval":
         prompt_lines.append(_format_exec_changes(changes))
+    elif scenario == "patch-approval":
+        prompt_lines.append(_format_patch_changes(changes))
     prompt_lines.append("Type 'y' to approve, 'n' to decline, or 'c' to cancel.")
     prompt_text = "\n".join(prompt_lines) + "\n> "
     loop = asyncio.get_running_loop()
@@ -1475,6 +1586,10 @@ async def _handle_elicitation_request(params: ElicitRequestParams) -> ElicitResu
         auto_result = _maybe_auto_accept_exec(payload, changes)
         if auto_result:
             return auto_result
+    elif scenario == "patch-approval":
+        auto_result = _maybe_auto_accept_patch(payload, changes)
+        if auto_result:
+            return auto_result
 
     approval, future = manager.register(payload, scenario=scenario, message=params.message, changes=changes)
     _announce_approval_request(approval, scenario, changes)
@@ -1499,13 +1614,13 @@ async def _handle_elicitation_request(params: ElicitRequestParams) -> ElicitResu
         "content": {"approval_id": approval.approval_id},
     }
 
-    if scenario == "exec-approval":
+    if scenario in {"exec-approval", "patch-approval"}:
         review_decision = {
             "accept": "approved",
             "decline": "denied",
             "cancel": "abort",
         }.get(decision, "denied")
-        result_kwargs["decision"] = review_decision
+        result_kwargs["content"]["decision"] = decision
         result_kwargs["content"]["review_decision"] = review_decision
 
     return ElicitResult(**result_kwargs)
@@ -2125,9 +2240,10 @@ async def _log_codex_messages(
                         )
                     elif msg_type in {"agent_reasoning", "agent_message"}:
                         phase = "reasoning" if msg_type == "agent_reasoning" else "response"
+                        summary_text = _summarize_text(text_blob)
                         detail_payload = {
                             "stage": stage_name,
-                            "summary": summarized,
+                            "summary": summary_text or (text_blob or ""),
                         }
                         _record_stage_event(stage_name or agent_for_log or "unknown", phase, detail_payload)
                     _log_agent_status(agent_for_log or "unknown", stage_name or msg_type, "info", described, extra={"payload": msg})

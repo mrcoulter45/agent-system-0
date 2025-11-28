@@ -138,6 +138,35 @@
         color: var(--muted);
         font-style: italic;
       }
+      .approvals-list {
+        margin-top: 0.5rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+      .helper-text {
+        font-size: 0.85rem;
+        color: var(--muted);
+        margin: 0.25rem 0 0.5rem;
+      }
+      .approval-card {
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 0.75rem;
+        background: rgba(15, 23, 42, 0.6);
+      }
+      .approval-card button {
+        background: rgba(56, 189, 248, 0.15);
+        border: 1px solid rgba(56, 189, 248, 0.4);
+        color: var(--text);
+        border-radius: 8px;
+        padding: 0.35rem 0.6rem;
+        margin-right: 0.35rem;
+        cursor: pointer;
+      }
+      .approval-card button:hover {
+        background: rgba(56, 189, 248, 0.3);
+      }
       footer {
         text-align: center;
         padding: 1.5rem 0;
@@ -149,13 +178,18 @@
     <body data-run-id="{{RUN_ID}}">
     <header>
       <h1>Agent Dashboard</h1>
-      <p class="subtitle">Visual timeline of agent handoffs and execution summaries.</p>
+      <p class="subtitle">Visual timeline of agent handoffs, approvals, and execution summaries.</p>
     </header>
     <main>
       <section class="panel">
         <h2>Log Tools</h2>
         <button id="copyLog">📋 Copy log file</button>
         <div id="meta"></div>
+        <div class="approvals">
+          <h3 style="text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.85rem; color: var(--muted); margin-top: 1.5rem;">Pending Approvals</h3>
+          <p class="helper-text">Approve, decline, or cancel Codex actions directly from this panel.</p>
+          <div id="approvalsList" class="approvals-list"></div>
+        </div>
         <div>
           <h3 style="text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.85rem; color: var(--muted); margin-top: 1rem;">Runs</h3>
           <div class="tabs" id="runTabs"></div>
@@ -175,6 +209,7 @@
       const INITIAL_RUN_ID = document.body.dataset.runId || "";
       let currentRunId = INITIAL_RUN_ID;
       let timelineEntries = [];
+      let pendingApprovals = {};
 
       async function fetchJSON(url) {
         const response = await fetch(`${url}?cb=${Date.now()}`);
@@ -267,7 +302,8 @@
           const detail = entry.detail || {};
           let body = `<p>${entry.summary}</p>`;
           if (detail.stage && detail.phase) {
-            body += `<p><strong>Stage:</strong> ${detail.stage} • <strong>Phase:</strong> ${detail.phase}</p>`;
+            const duration = detail.duration_seconds ? ` • <strong>Duration:</strong> ${detail.duration_seconds}s` : "";
+            body += `<p><strong>Stage:</strong> ${detail.stage} • <strong>Phase:</strong> ${detail.phase}${duration}</p>`;
           }
           if (detail.summary && detail.phase !== undefined) {
             body += `<p>${detail.summary}</p>`;
@@ -292,6 +328,59 @@
           `;
           timeline.appendChild(block);
         });
+      }
+
+      function renderApprovals() {
+        const container = document.getElementById("approvalsList");
+        if (!container) return;
+        const approvals = Object.values(pendingApprovals);
+        container.innerHTML = "";
+        if (!approvals.length) {
+          container.innerHTML = '<p class="empty-state">No approvals pending.</p>';
+          return;
+        }
+        approvals.forEach((approval) => {
+          const card = document.createElement("div");
+          card.className = "approval-card";
+          const changes = approval.codex_changes
+            ? `<pre>${JSON.stringify(approval.codex_changes, null, 2)}</pre>`
+            : "";
+          card.innerHTML = `
+            <p><strong>${approval.scenario}</strong> — ${approval.message || "Approval required"}</p>
+            ${changes}
+            <div class="approval-actions">
+              <button data-id="${approval.approval_id}" data-action="accept">Approve</button>
+              <button data-id="${approval.approval_id}" data-action="decline">Decline</button>
+              <button data-id="${approval.approval_id}" data-action="cancel">Cancel</button>
+            </div>
+          `;
+          card.querySelectorAll("button").forEach((btn) => {
+            btn.addEventListener("click", async (event) => {
+              const id = event.currentTarget.getAttribute("data-id");
+              const action = event.currentTarget.getAttribute("data-action");
+              await sendApprovalDecision(id, action);
+            });
+          });
+          container.appendChild(card);
+        });
+      }
+
+      async function sendApprovalDecision(approvalId, decision) {
+        try {
+          const response = await fetch(`/api/approvals/${approvalId}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ decision }),
+          });
+          if (!response.ok) {
+            const payload = await response.json().catch(() => ({}));
+            throw new Error(payload.error || "request failed");
+          }
+          await refreshApprovals();
+        } catch (err) {
+          console.error("Failed to send approval decision", err);
+          alert(`Unable to record decision: ${err.message}`);
+        }
       }
 
       function appendEntry(entry) {
@@ -321,6 +410,22 @@
             const data = JSON.parse(event.data);
             if (data.type === "log" && data.detail) {
               appendEntry(data.detail);
+            } else if (data.type === "approvals_snapshot") {
+              pendingApprovals = {};
+              (data.payload || []).forEach((item) => {
+                pendingApprovals[item.approval_id] = item;
+              });
+              renderApprovals();
+            } else if (data.type === "approval_update") {
+              const payload = data.payload || {};
+              if (payload.approval_id) {
+                if (payload.state === "pending") {
+                  pendingApprovals[payload.approval_id] = payload;
+                } else {
+                  delete pendingApprovals[payload.approval_id];
+                }
+                renderApprovals();
+              }
             }
           } catch (err) {
             console.error("Failed to handle SSE event", err);
@@ -328,8 +433,23 @@
         };
       }
 
+      async function refreshApprovals() {
+        try {
+          const data = await fetchJSON("/api/approvals");
+          pendingApprovals = {};
+          (data.pending || []).forEach((item) => {
+            pendingApprovals[item.approval_id] = item;
+          });
+          renderApprovals();
+        } catch (err) {
+          console.warn("Failed to load approvals list", err);
+        }
+      }
+
       refreshRuns();
+      refreshApprovals();
       setInterval(refreshRuns, 10000);
+      setInterval(refreshApprovals, 8000);
       wireEvents();
     </script>
   </body>

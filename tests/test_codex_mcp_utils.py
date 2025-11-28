@@ -333,6 +333,7 @@ def test_extract_text_blob_handles_list_payload(codex_mcp_module):
 def test_handle_elicitation_request_waits_for_decision(monkeypatch, codex_mcp_module, tmp_path):
     manager = codex_mcp_module.ApprovalManager(tmp_path)
     monkeypatch.setattr(codex_mcp_module, "_APPROVAL_MANAGER", manager)
+    monkeypatch.setattr(codex_mcp_module, "AUTO_PATCH_APPROVAL_ENABLED", False)
 
     params_payload = {
         "codex_elicitation": "patch-approval",
@@ -391,7 +392,7 @@ def test_handle_exec_elicitation_returns_review_decision(monkeypatch, codex_mcp_
 
     result = asyncio.run(_exercise())
     assert result.action == "accept"
-    assert getattr(result, "decision") == "approved"
+    assert result.content["decision"] == "accept"
     assert result.content["review_decision"] == "approved"
 
 
@@ -405,6 +406,7 @@ def test_maybe_auto_accept_exec_allows_safe_commands(monkeypatch, codex_mcp_modu
     result = codex_mcp_module._maybe_auto_accept_exec(payload, {})
     assert result is not None
     assert result.action == "accept"
+    assert result.content["decision"] == "accept"
 
 
 def test_maybe_auto_accept_exec_requires_manual_for_dangerous(monkeypatch, codex_mcp_module, tmp_path):
@@ -415,4 +417,19 @@ def test_maybe_auto_accept_exec_requires_manual_for_dangerous(monkeypatch, codex
         "codex_risk": {"risk_level": "low"},
     }
     result = codex_mcp_module._maybe_auto_accept_exec(payload, {})
+    assert result is None
+
+
+def test_maybe_auto_accept_patch_allows_repo_files(monkeypatch, codex_mcp_module, tmp_path):
+    monkeypatch.setattr(codex_mcp_module, "REPO_ROOT", tmp_path)
+    changes = {str(tmp_path / "README.md"): {"type": "add"}}
+    result = codex_mcp_module._maybe_auto_accept_patch({}, changes)
+    assert result is not None
+    assert result.content["decision"] == "accept"
+
+
+def test_maybe_auto_accept_patch_requires_manual_for_delete(monkeypatch, codex_mcp_module, tmp_path):
+    monkeypatch.setattr(codex_mcp_module, "REPO_ROOT", tmp_path)
+    changes = {str(tmp_path / "README.md"): {"type": "delete"}}
+    result = codex_mcp_module._maybe_auto_accept_patch({}, changes)
     assert result is None
