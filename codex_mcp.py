@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import textwrap
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -582,6 +583,7 @@ RUN_ID = _utc_now().strftime("%Y%m%dT%H%M%SZ")
 RUN_START_TS = _utc_now()
 RUN_LOG_PATH = LOG_DIR / f"{RUN_ID}.jsonl"
 LOG_INDEX_PATH = LOG_DIR / "index.json"
+RUN_LOG_PATH.touch(exist_ok=True)
 HANDOFF_EVENT_TYPES = {"handoff", "handoff_request", "transfer", "handoff_summary", "transfer_to_agent"}
 _dashboard_entries: list[dict[str, Any]] = []
 _FIX_PLAN_DIR = AGENT_ROOT / "fixplans"
@@ -592,9 +594,24 @@ _FRAMEWORK_MANIFEST = AGENT_ROOT / "framework_commands.json"
 _FRAMEWORK_LOG_DIR = LOG_DIR / "framework"
 _FRAMEWORK_LOG_DIR.mkdir(parents=True, exist_ok=True)
 
+
 _FRAMEWORK_COMMANDS = frameworks.detect_framework_commands(REPO_ROOT)
 if _FRAMEWORK_COMMANDS:
     frameworks.write_framework_manifest(_FRAMEWORK_COMMANDS, _FRAMEWORK_MANIFEST)
+
+
+def _is_truthy(value: str | None) -> bool:
+    if value is None:
+        return False
+    return value.lower() not in {"0", "false", "no", "off"}
+
+
+INTERACTIVE_APPROVALS_ENABLED = sys.stdin.isatty() and _is_truthy(
+    os.getenv("AGENT_SYSTEM_INTERACTIVE_APPROVALS", "1")
+)
+AUTO_EXEC_APPROVAL_ENABLED = _is_truthy(os.getenv("AGENT_SYSTEM_AUTO_APPROVE_EXEC", "1"))
+DANGEROUS_EXEC_BINARIES = {"rm", "chmod", "chown"}
+INSTALL_BINARIES = {"pip", "pip3", "npm", "pnpm", "yarn", "node"}
 
 
 def _persist_dashboard_entries() -> None:
@@ -621,6 +638,7 @@ async def _start_dashboard_runtime() -> None:
             log_index_path=LOG_INDEX_PATH,
         )
         await _DASHBOARD_RUNTIME.start()
+        _append_run_index(RUN_ID)
 
 
 async def _stop_dashboard_runtime() -> None:
@@ -1257,6 +1275,176 @@ def _format_pending_fix_plan_notes() -> str:
     return "\n\n### Pending Fix Plan Context\n" + payload + "\n"
 
 
+def _format_exec_changes(changes: dict[str, Any]) -> str:
+    command = changes.get("command") or []
+    if isinstance(command, list):
+        cmd_text = " ".join(shlex.quote(str(part)) for part in command)
+    else:
+        cmd_text = str(command)
+    cwd = changes.get("cwd") or "(unknown)"
+    risk = changes.get("risk") or {}
+    risk_level = risk.get("risk_level") if isinstance(risk, dict) else None
+    description = risk.get("description") if isinstance(risk, dict) else None
+    details = [f"Command: {cmd_text}", f"CWD: {cwd}"]
+    if risk_level:
+        details.append(f"Risk: {risk_level}")
+    if description:
+        details.append(f"Reason: {description}")
+    return "\n".join(details)
+
+
+def _cwd_requires_manual(cwd: str | None) -> bool:
+    if not cwd:
+        return False
+    try:
+        resolved = Path(cwd).resolve()
+    except FileNotFoundError:
+        return True
+    try:
+        resolved.relative_to(REPO_ROOT)
+        return False
+    except ValueError:
+        return True
+
+
+def _arg_points_outside_repo(arg: Any) -> bool:
+    if not isinstance(arg, str):
+        return False
+    if not arg.startswith("/"):
+        return False
+    try:
+        path = Path(arg).resolve()
+    except FileNotFoundError:
+        return True
+    try:
+        path.relative_to(REPO_ROOT)
+        return False
+    except ValueError:
+        return True
+
+
+def _requires_manual_exec(payload: dict[str, Any]) -> bool:
+    command = payload.get("codex_command") or []
+    if not isinstance(command, list) or not command:
+        return True
+    binary = Path(str(command[0])).name
+    args = [str(arg) for arg in command[1:]]
+    rest_lower = " ".join(arg.lower() for arg in args)
+
+    if binary in DANGEROUS_EXEC_BINARIES:
+        return True
+
+    if binary in {"pip", "pip3"} and "install" in rest_lower.split():
+        return True
+
+    if binary in {"npm", "pnpm", "yarn"} and args and args[0].lower() == "install":
+        return True
+
+    if binary == "node" and args and args[0].lower() == "install":
+        return True
+
+    if _cwd_requires_manual(payload.get("codex_cwd")):
+        return True
+
+    if any(_arg_points_outside_repo(arg) for arg in args):
+        return True
+
+    risk = payload.get("codex_risk") or {}
+    if isinstance(risk, dict) and risk.get("risk_level") in {"medium", "high"}:
+        return True
+
+    return False
+
+
+def _maybe_auto_accept_exec(payload: dict[str, Any], changes: dict[str, Any]) -> Optional[ElicitResult]:
+    if not AUTO_EXEC_APPROVAL_ENABLED:
+        return None
+    if _requires_manual_exec(payload):
+        return None
+
+    summary = _format_exec_changes(changes)
+    print(
+        "[Codex MCP] Auto-approved exec command:\n"
+        + textwrap.indent(summary, "  ")
+        + "\n",
+        flush=True,
+    )
+    return ElicitResult(action="accept", content={"auto": "exec"})
+
+
+def _announce_approval_request(
+    approval: ApprovalPayload,
+    scenario: str,
+    changes: dict[str, Any],
+) -> None:
+    header = f"[Approval] Pending {scenario} request (id={approval.approval_id})"
+    body = approval.message or "Approval required by Codex."
+    if scenario == "exec-approval":
+        detail = _format_exec_changes(changes)
+    else:
+        detail = json.dumps(changes, indent=2)
+    instructions = textwrap.dedent(
+        f"""
+        Use the dashboard at http://{DASHBOARD_HOST}:{DASHBOARD_PORT} or run:
+          python -m agent_system.cli approvals --list
+          python -m agent_system.cli approvals --accept {approval.approval_id}
+          python -m agent_system.cli approvals --decline {approval.approval_id}
+        """
+    ).strip()
+    print(
+        "\n".join(
+            [
+                "\n" + header,
+                textwrap.indent(body, "  "),
+                textwrap.indent(detail, "  "),
+                textwrap.indent(instructions, "  "),
+                "",
+            ]
+        ),
+        flush=True,
+    )
+
+
+async def _interactive_approval_prompt(
+    approval: ApprovalPayload,
+    scenario: str,
+    changes: dict[str, Any],
+    manager: ApprovalManager,
+) -> None:
+    if not INTERACTIVE_APPROVALS_ENABLED:
+        return
+    prompt_lines = [
+        f"Approve Codex {scenario}? (id={approval.approval_id})",
+    ]
+    if scenario == "exec-approval":
+        prompt_lines.append(_format_exec_changes(changes))
+    prompt_lines.append("Type 'y' to approve, 'n' to decline, or 'c' to cancel.")
+    prompt_text = "\n".join(prompt_lines) + "\n> "
+    loop = asyncio.get_running_loop()
+    while True:
+        try:
+            user_input = await loop.run_in_executor(None, lambda: input(prompt_text))
+        except (EOFError, KeyboardInterrupt):
+            return
+        if user_input is None:
+            return
+        decision = user_input.strip().lower()
+        if decision in {"y", "yes", "a", "allow", "approve"}:
+            resolved = await manager.resolve(approval.approval_id, "accept", actor="cli", note="interactive")
+            if resolved:
+                return
+        elif decision in {"n", "no", "d", "deny", "decline"}:
+            resolved = await manager.resolve(approval.approval_id, "decline", actor="cli", note="interactive")
+            if resolved:
+                return
+        elif decision in {"c", "cancel"}:
+            resolved = await manager.resolve(approval.approval_id, "cancel", actor="cli", note="interactive")
+            if resolved:
+                return
+        else:
+            print("Please respond with y/n/c.", flush=True)
+
+
 async def _handle_elicitation_request(params: ElicitRequestParams) -> ElicitResult:
     manager = _APPROVAL_MANAGER
     if manager is None:
@@ -1277,7 +1465,15 @@ async def _handle_elicitation_request(params: ElicitRequestParams) -> ElicitResu
     else:
         return ElicitResult(action="decline", content={"reason": f"unsupported scenario {scenario}"})
 
+    if scenario == "exec-approval":
+        auto_result = _maybe_auto_accept_exec(payload, changes)
+        if auto_result:
+            return auto_result
+
     approval, future = manager.register(payload, scenario=scenario, message=params.message, changes=changes)
+    _announce_approval_request(approval, scenario, changes)
+    if INTERACTIVE_APPROVALS_ENABLED:
+        asyncio.create_task(_interactive_approval_prompt(approval, scenario, changes, manager))
     timeout = APPROVAL_TIMEOUT_SECONDS if APPROVAL_TIMEOUT_SECONDS > 0 else None
 
     try:

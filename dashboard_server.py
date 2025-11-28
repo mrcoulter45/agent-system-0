@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 try:  # pragma: no cover - optional dependency for tests
-    from aiohttp import web
+    from aiohttp import web, ClientConnectionResetError
 except ImportError:  # pragma: no cover
     web = None
+    ClientConnectionResetError = ConnectionResetError
 
 try:
     if __package__:
@@ -112,6 +113,8 @@ class DashboardRuntime:
                 payload = json.dumps(event)
                 await response.write(f"data: {payload}\n\n".encode("utf-8"))
         except asyncio.CancelledError:  # pragma: no cover
+            pass
+        except (ClientConnectionResetError, ConnectionResetError, RuntimeError):  # pragma: no cover
             pass
         finally:
             if queue in self._listeners:

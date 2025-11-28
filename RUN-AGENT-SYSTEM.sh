@@ -8,6 +8,9 @@ VENV_DIR="$AGENT_ROOT/.venv"
 ACTIVATE_SCRIPT="$VENV_DIR/bin/activate"
 ROOT_ENV_FILE="$PROJECT_ROOT/.env"
 
+# Disable SDK tracing so the run never attempts to export telemetry (requires extra API scopes).
+export OPENAI_AGENTS_DISABLE_TRACING=1
+
 if [[ ! -f "$ACTIVATE_SCRIPT" ]]; then
   cat >&2 <<'MSG'
 [agent-system] Virtual environment not found.

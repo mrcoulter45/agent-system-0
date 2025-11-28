@@ -227,6 +227,8 @@
       }
 
       async function loadRunLog(runId) {
+        const timeline = document.getElementById("timeline");
+        const meta = document.getElementById("meta");
         try {
           const text = await fetchText(RUN_DETAIL_URL(runId));
           timelineEntries = text
@@ -237,6 +239,9 @@
           renderTimeline();
         } catch (err) {
           console.error("Unable to load log", err);
+          timelineEntries = [];
+          timeline.innerHTML = `<p class="empty-state">Log unavailable (${err.message}).</p>`;
+          meta.innerHTML = `<p><strong>Active Run:</strong> ${runId}</p><p class="empty-state">Waiting for log file…</p>`;
         }
       }
 

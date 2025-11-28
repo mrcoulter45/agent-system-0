@@ -393,3 +393,26 @@ def test_handle_exec_elicitation_returns_review_decision(monkeypatch, codex_mcp_
     assert result.action == "accept"
     assert getattr(result, "decision") == "approved"
     assert result.content["review_decision"] == "approved"
+
+
+def test_maybe_auto_accept_exec_allows_safe_commands(monkeypatch, codex_mcp_module, tmp_path):
+    monkeypatch.setattr(codex_mcp_module, "REPO_ROOT", tmp_path)
+    payload = {
+        "codex_command": ["ls", "-la"],
+        "codex_cwd": str(tmp_path),
+        "codex_risk": {"risk_level": "low"},
+    }
+    result = codex_mcp_module._maybe_auto_accept_exec(payload, {})
+    assert result is not None
+    assert result.action == "accept"
+
+
+def test_maybe_auto_accept_exec_requires_manual_for_dangerous(monkeypatch, codex_mcp_module, tmp_path):
+    monkeypatch.setattr(codex_mcp_module, "REPO_ROOT", tmp_path)
+    payload = {
+        "codex_command": ["rm", "-rf", "/tmp/whatever"],
+        "codex_cwd": str(tmp_path),
+        "codex_risk": {"risk_level": "low"},
+    }
+    result = codex_mcp_module._maybe_auto_accept_exec(payload, {})
+    assert result is None
