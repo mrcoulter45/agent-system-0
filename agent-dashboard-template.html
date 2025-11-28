@@ -263,15 +263,32 @@
         timelineEntries.forEach((entry) => {
           const block = document.createElement("article");
           block.className = "entry";
+          const title = entry.event.replace(/_/g, " ").toUpperCase();
+          const detail = entry.detail || {};
+          let body = `<p>${entry.summary}</p>`;
+          if (detail.stage && detail.phase) {
+            body += `<p><strong>Stage:</strong> ${detail.stage} • <strong>Phase:</strong> ${detail.phase}</p>`;
+          }
+          if (detail.summary && detail.phase !== undefined) {
+            body += `<p>${detail.summary}</p>`;
+          }
+          if (detail.findings && Array.isArray(detail.findings) && detail.findings.length) {
+            body += `<p><strong>Findings:</strong></p><ul>${detail.findings
+              .map((f) => `<li>${typeof f === "string" ? f : JSON.stringify(f)}</li>`)
+              .join("")}</ul>`;
+          }
+          const remainingDetail = { ...detail };
+          delete remainingDetail.stage;
+          delete remainingDetail.phase;
+          delete remainingDetail.summary;
+          delete remainingDetail.findings;
+          if (Object.keys(remainingDetail).length) {
+            body += `<pre>${JSON.stringify(remainingDetail, null, 2)}</pre>`;
+          }
           block.innerHTML = `
-            <h3>${entry.event.replace(/_/g, " ").toUpperCase()}</h3>
+            <h3>${title}</h3>
             <time>${entry.timestamp}</time>
-            <p>${entry.summary}</p>
-            ${
-              entry.detail && Object.keys(entry.detail).length
-                ? `<pre>${JSON.stringify(entry.detail, null, 2)}</pre>`
-                : ""
-            }
+            ${body}
           `;
           timeline.appendChild(block);
         });

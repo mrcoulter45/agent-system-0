@@ -665,6 +665,12 @@ def _record_dashboard_event(event_type: str, summary: str, detail: Optional[dict
             pass
 
 
+def _record_stage_event(stage: str, phase: str, detail: Optional[dict[str, Any]] = None) -> None:
+    summary = f"{stage} {phase}"
+    payload = {"stage": stage, "phase": phase, **(detail or {})}
+    _record_dashboard_event("stage", summary, payload)
+
+
 def _log_agent_status(
     agent: str,
     stage: str,
@@ -1756,14 +1762,17 @@ async def _run_stage(stage: str, codex_mcp_server: AgentMCPServerStdio, task_lis
     pending_plan = _WORKFLOW_STATE.pending_fix_plan
     if stage == "FixPlanReviewAgent" and not pending_plan:
         print(f"[Codex MCP] → Skipping stage: {stage} (no pending fix plan).", flush=True)
+        _record_stage_event(stage, "skipped", {"reason": "no pending plan"})
         return True
     if stage == "SafetyApprovalAgent":
         requires_safety = bool((pending_plan or {}).get("requires_safety"))
         risk = (pending_plan or {}).get("risk")
         if not pending_plan or (not requires_safety and not _stage_risk_requires_safety(risk)):
             print(f"[Codex MCP] → Skipping stage: {stage} (no safety review required).", flush=True)
+            _record_stage_event(stage, "skipped", {"reason": "safety not required"})
             return True
     print(f"[Codex MCP] → Running stage: {stage}", flush=True)
+    _record_stage_event(stage, "started")
     agent = _build_agent(stage, codex_mcp_server)
     result = await Runner.run(agent, task_list, max_turns=24)
     final_output = getattr(result, "final_output", None)
@@ -1794,7 +1803,16 @@ async def _run_stage(stage: str, codex_mcp_server: AgentMCPServerStdio, task_lis
         "findings": [],
     }
     _LAST_AGENT_STATUS = None
-    return _handle_stage_status(stage, status)
+    success = _handle_stage_status(stage, status)
+    summary_text = f"Stage {stage} completed successfully." if success else f"Stage {stage} reported failures."
+    detail_payload = {
+        "success": success,
+        "findings": status.get("findings"),
+        "detail": status.get("detail"),
+    }
+    _record_stage_event(stage, "completed" if success else "failed", detail_payload)
+    _log_agent_status(stage, stage, "success" if success else "fail", detail=summary_text)
+    return success
 
 
 def _handle_stage_status(stage: str, status: dict[str, Any]) -> bool:
@@ -1968,7 +1986,10 @@ def _extract_text_blob(msg: Any) -> str:
 
 
 def _describe_codex_event(
-    event_type: str, msg: dict[str, Any], text_blob: Optional[str] = None
+    event_type: str,
+    msg: dict[str, Any],
+    text_blob: Optional[str] = None,
+    stage_name: Optional[str] = None,
 ) -> Optional[str]:
     if event_type in _IGNORED_EVENT_TYPES:
         return None
@@ -1987,10 +2008,11 @@ def _describe_codex_event(
         return "Codex MCP ready"
     if event_type == "user_message" and summarized:
         return f"Designer prompt: {summarized}"
+    stage_label = stage_name or msg.get("stage") or "Agent"
     if event_type == "agent_reasoning" and summarized:
-        return f"Developer reasoning: {summarized}"
+        return f"{stage_label} reasoning: {summarized}"
     if event_type == "agent_message" and summarized:
-        return f"Developer response: {summarized}"
+        return f"{stage_label} response: {summarized}"
     if event_type == "plan_update":
         plan = msg.get("plan") or {}
         items = plan.get("items") or []
@@ -2087,7 +2109,12 @@ async def _log_codex_messages(
                     _remember_agent(agent_name)
                 agent_for_log = agent_name if agent_name != "unknown" else _current_agent
                 stage_name = msg.get("stage") or agent_for_log or msg_type
-                described = _describe_codex_event(msg_type, msg, text_blob=text_blob)
+                described = _describe_codex_event(
+                    msg_type,
+                    msg,
+                    text_blob=text_blob,
+                    stage_name=stage_name,
+                )
                 if described:
                     print(f"[Codex MCP] {described}", flush=True)
                     if msg_type in HANDOFF_EVENT_TYPES:
@@ -2096,6 +2123,13 @@ async def _log_codex_messages(
                             described,
                             {"payload": msg},
                         )
+                    elif msg_type in {"agent_reasoning", "agent_message"}:
+                        phase = "reasoning" if msg_type == "agent_reasoning" else "response"
+                        detail_payload = {
+                            "stage": stage_name,
+                            "summary": summarized,
+                        }
+                        _record_stage_event(stage_name or agent_for_log or "unknown", phase, detail_payload)
                     _log_agent_status(agent_for_log or "unknown", stage_name or msg_type, "info", described, extra={"payload": msg})
                 else:
                     print(f"[Codex MCP] event: {msg_type}", flush=True)

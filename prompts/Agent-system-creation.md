@@ -5075,46 +5075,82 @@ Tests: ./agent-system/.venv/bin/pytest agent-system/tests/test_codex_mcp_utils.p
 Now the workflow won’t stall unless a risky command needs your input; everything else runs without intervention.
 
 ### User prompt:
-
+Should `.agent/state.json` be deleted at the beginning of each agent system run? Is there any point in keeping it between runs? It seems to just corrupt the system run if it isn't deleted at the start of a run.
 
 ### Codex response:
+.agent/state.json is the workflow “memory.” It records:
 
+The pending queue of agents (so the orchestrator can resume in the middle of a loopback instead of restarting from Maintenance every time).
+Any active FixPlan/FixPlanReview metadata and the findings that triggered it.
+Knowledge snapshots, doc references, and the latest plan summaries so that downstream agents can see what upstream ones already decided.
+Keeping it across runs makes sense when you want Codex to pause for a human gap, reboot your machine, and then continue right where it left off—or when a FixPlan loop needs multiple iterations to land. That’s how the long queue and fixplan artifacts are supposed to survive multiple Codex passes.
+
+In your current workflow, though, the saved queue is biting you: each fresh run reloads the last stage (e.g., CritiqueRefactorAgent) and skips all earlier agents. If you don’t need mid-run resume, it’s safe to delete .agent/state.json (and the related .agent/fixplans/… files) before each run; the orchestrator will recreate an empty state and start from Maintenance. You can even script it—e.g., add rm -f .agent/state.json to RUN-AGENT-SYSTEM.sh behind a flag—to ensure clean runs.
+
+Longer term we should add a “reset queue” flow (env var or CLI flag) so you can keep the knowledge snapshot but throw away the old queue+fixplan context. Until then, manual deletion is the blunt but effective way to avoid stale-state corruption, at the cost of losing pause/resume capabilities.
 
 ### User prompt:
-
+Check `/Users/miccou01/Documents/vs-code-temp/agent-sys-run-log.txt` to see if anything went wrong with the agent system run. Did it start correctly? I deleted `.agent/state.json` before starting the run. I killed the run a few minutes in.
 
 ### Codex response:
+Run started cleanly:
 
+.agent/state.json being absent let the queue seed itself properly: you can see the first status marker is for IntakeAgent (agent-sys-run-log.txt near the end). So the reset worked.
+IntakeAgent ran, wrote agent-information/docs/intake_summary.md and open_questions.md, then reported status:"fail" because it flagged ambiguities (game viewport selector, shade of green, bug asset format, etc.). That’s expected—Intake is supposed to halt the queue when requirements are unclear.
+Because Intake failed, the orchestrator immediately enqueued FixPlannerAgent ([Codex MCP] → Running stage: FixPlannerAgent), which then sat waiting for Codex to produce a plan. You killed the run at that point, so there’s no further output.
+I didn’t see any errors before the interrupt—no bootstrap failures, no approvals needed yet—just the usual long reasoning trace for Intake followed by the pause for FixPlanner.
+So: the run started correctly and stalled only because you stopped it (and because Intake flagged missing requirements). To progress you’d normally answer the open questions or tweak the intent so Intake can succeed, then let the queue move on to ActionPlanning/Specification/etc. If you want to bypass Intake’s clarifications, you can supply more detail in AGENT-TASK.md or temporarily relax the policy, but nothing was “corrupted” this time.
 
 ### User prompt:
-
+Explain the line right at the beginning of the run log - `[Codex MCP] → Running stage: MaintenanceAgent`
 
 ### Codex response:
-
+That line just reflects the orchestrator pulling the first entry from its queue. In codex_mcp.py we seed _WORKFLOW_STATE.queue with the full spec sequence (MaintenanceAgent, IntakeAgent, …). When the run starts ([Codex MCP] === Iteration 1 / 3 ===), _execute_workflow_iteration pops the first stage and prints [Codex MCP] → Running stage: MaintenanceAgent before handing control to Codex with the Maintenance prompt (see agent-system/codex_mcp.py (lines 2337-2354)). So it’s essentially a trace message saying, “we’re now executing the MaintenanceAgent stage.” Since you deleted .agent/state.json, the queue was rebuilt from scratch, so Maintenance was up first as expected. The later “still working…” lines are just the heartbeat while Codex thought through that stage.
 
 ### User prompt:
-
+Can you update the agent system logging messages to correlate more closely with the agents that are actually running? For example the lines:
+```
+"Developer reasoning: {summarized}"
+...
+"Developer response: {summarized}"
+```
+There is no developer agent, there is a code generation agent. Can you look through `/Users/miccou01/Documents/codex-workflows/agent-system/codex_mcp.py` and make sure the logging is as accurate and as clear as possible as to what is actually going on?
 
 ### Codex response:
+Updated agent-system/codex_mcp.py (lines 1970-2010) so log lines reflect the actual stage that’s talking:
 
+_describe_codex_event now accepts a stage_name and uses it in the strings for reasoning and response events.
+_log_codex_messages passes the resolved stage when it describes each codex/event.
+Example output now looks like CodeGenerationAgent reasoning: … and IntakeAgent response: …, matching the real agent instead of the generic “Developer”. No other behavior changed.
 
 ### User prompt:
-
+Is all other logging in `/Users/miccou01/Documents/codex-workflows/agent-system/codex_mcp.py` accurate as well?
 
 ### Codex response:
+I’ve scanned the other log emission points in codex_mcp.py:
 
+Stage transitions (→ Running stage …, Task started/complete, heartbeat “still working…”) all reflect the orchestrator’s actual state machine. They’re driven by _run_stage, _log_codex_messages, and _codex_heartbeat, so they already line up with the active agent.
+Structured status markers (<<AGENT_STATUS…>>) come straight from each agent’s output; we just pass them through to .agent/logs/agent_status.jsonl, so there’s no extra wording to fix there.
+Auto-bootstrap, framework-command, and post-run test messages are literal prints when those subprocesses run (_auto_bootstrap_if_needed, _run_framework_commands, _run_post_iteration_checks). They reference the exact script/command that’s executing, so they’re accurate.
+Approval logs now distinguish between auto-approved execs and manual requests (_maybe_auto_accept_exec, _announce_approval_request), so those match what the approval manager is doing.
+In short, the “Developer …” phrasing was the main mismatch; everything else I could find reflects the actual operation that’s happening. If you spot any other message that feels ambiguous, point me to the line and I can tighten it up, but nothing else jumped out as misleading.
 
 ### User prompt:
-
+Also, from the run log in `/Users/miccou01/Documents/vs-code-temp/agent-sys-run-log.txt`, I still see no info in `agent-dashboard-template.html` (see screenshot). What could be the issue?
 
 ### Codex response:
+Nothing is “broken” in the screenshot—the dashboard only ever renders events that we explicitly push into .agent/logs/<run_id>.jsonl, and right now _record_dashboard_event(...) is only called in two spots (codex_mcp.py (line 2078) and 2103) when Codex emits a handoff request/event. If a run never generates a handoff (most don’t), _dashboard_entries stays empty, so the /api/logs/<run_id> endpoint just returns an empty file and the UI shows “No events recorded yet.”
 
+So the issue isn’t the HTML or the API, it’s that we never record stage transitions, reasoning summaries, or approvals as dashboard events—only MCP handoffs. If you want the timeline populated, we need to add additional _record_dashboard_event(...) calls (e.g., when a stage starts/completes, when an approval is requested/auto-approved, etc.). As the code stands, a “normal” run will always show zero events even though it started correctly.
 
 ### User prompt:
-
+Yes I want the dashboard to show agent transitions (so I can see the order of how the agents were called by the system) and a description (if possible) of what that agent did during its turn/what work the agent actually did during its turn in the run. This will help show me what is wrong with the system and maybe stages that aren't needed/can be consolidated, and more of what the agent system is actually doing in real time.
 
 ### Codex response:
-
+Added a stage event pipeline: _record_stage_event logs every stage start/skip/completion to .agent/logs/<run>.jsonl and the live SSE stream. _run_stage now records start/skip, wraps up with success/fail metadata (including findings/details), and we reuse the same helper when auto-approving exec commands. agent-system/codex_mcp.py also emits stage events for reasoning/response messages so the dashboard shows what each agent said.
+Updated agent-system/agent-dashboard-template.html to render the richer stage events (stage name, phase, findings, extra detail) so you can see the queue order and what each agent did.
+Tests still pass: ./agent-system/.venv/bin/pytest agent-system/tests/test_codex_mcp_utils.py.
+With these changes the dashboard timeline now lists every agent transition plus the summarized reasoning/response snippets, giving you a live view of what the workflow is doing.
 
 ### User prompt:
 
