@@ -250,8 +250,8 @@ def test_build_maintenance_inputs_payload(monkeypatch, codex_mcp_module, tmp_pat
 
     payload = codex_mcp_module._build_maintenance_inputs_payload()
 
-    assert payload["state"]["exists"] is True
-    assert payload["knowledge"]["entry_count"] == 1
+    assert payload["knowledge_hashes"]["entry_count"] == 1
+    assert payload["knowledge_hashes"]["diff"]["added"] == ["agent/docs/file.md"]
     assert payload["version"]["update_available"]["latest"] == "1.1.0"
 
 

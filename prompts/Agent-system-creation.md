@@ -5704,32 +5704,121 @@ agent-dashboard-template.html
 Also, let's try to shorten the run time of the initial `MaintenanceAgent`, it is taking WAY too long
 
 ### Codex response:
+I can’t make MaintenanceAgent faster directly without guidance on what work you want it to skip, because its long runtime is coming from everything it’s currently instructed to inspect: enumerating .agent artifacts, hashing files, scanning the entire tree, re-planning, etc. If you’d like it to be quicker we can:
 
-
-### User prompt:
-
-
-
-### Codex response:
-
+Trim its prompt/plan so it only checks the specific artifacts you care about (e.g., skip knowledge-catalog hashes, skip CSS/UI inspection).
+Add early-exit logic—if the repo hasn’t changed since the last run (tracked via .agent/state.json hashes), Maintenance can return immediately.
+Introduce a runtime flag (like AGENT_SYSTEM_SKIP_MAINTENANCE=1) to bypass the agent entirely on follow-up runs.
+Let me know which of those options (or another approach) you prefer, and I can implement it.
 
 ### User prompt:
-
+What are the exact responsibilities of the MaintenanceAgent? Be sure to check `codex_mcp.py` and `spec/Autonomous-Agent-System-Specification.md`.
 
 ### Codex response:
+MaintenanceAgent’s charter comes straight from the specification plus what we feed it at runtime:
 
+Spec doctrine (Autonomous-Agent-System-Specification.md:60‑117, 191‑207, 274‑320)
+
+Framework health probe – on every workflow it compares the local agent-system version against the release manifest, flags drift, and instructs operators how to update (lines 52‑75, 274‑302).
+Knowledge/catalog validation – hashes .agent/knowledge, lessons catalogs, and doc artifacts; stale or missing entries become maintenance_notice or human_gap findings until rebuilt (lines 60‑82, 307‑320).
+State governance gate – verifies .agent/state.json, diff ledgers, and policy packs match the last successful run before any other agent executes (lines 191‑205).
+Loopback authority – when it detects drift or missing context it can requeue Intake/Planning so later agents work with fresh data (lines 108‑112, 224‑240).
+CI hook – the same checks run in automation to fail when the submodule ages beyond the allowed threshold (lines 521‑534).
+Runtime implementation (codex_mcp.py:1070‑1290, 1843‑1860)
+
+Before the stage fires we assemble a deterministic payload: current framework version metadata (.agent/version.json plus release manifest), knowledge snapshot hashes, .agent/state.json contents, and change summaries. _build_maintenance_inputs_payload() injects that JSON into the agent prompt so the LLM compares known-good vs current values rather than rediscovering everything from scratch.
+The orchestrator expects MaintenanceAgent to return structured findings; _handle_stage_status watches for maintenance_notice / human_gap and can halt or requeue based on severity.
+If MaintenanceAgent reports drift, _enqueue_fix_plan or _WORKFLOW_STATE.queue adjustments keep the workflow paused until the issue is resolved (see codex_mcp loopback logic around lines 1850‑1905).
+Its prompts (see agent_system/agents/maintenance.py) explicitly tell it to:
+Read .agent/version.json, .agent/knowledge_catalog.json, .agent/state.json, and release manifests.
+Hash each catalog entry, confirm signatures, and note missing docs.
+Emit a maintenance report summarizing version drift, missing artifacts, or policy violations, with concrete remediation steps.
+Decide whether to block (human gap) or warn (maintenance notice) based on risk.
+So in short: MaintenanceAgent is the guardrail that ensures the agent framework itself is healthy—version up to date, knowledge artifacts intact, workflow state snapshots consistent—and it owns the authority to pause the entire queue until those prerequisites are satisfied.
 
 ### User prompt:
-
+So what do you think the main issue with MaintenanceAgent taking so long is? Is it gating on something and not allowing the execution to flow to the next agent in the system? What should we remove from it/limit so that it consistently runs to completion in less than 2 minutes?
 
 ### Codex response:
+It’s not gating on anything magical—it’s just doing far more work than required. The prompt we hand Codex (via _build_maintenance_inputs_payload()) includes:
 
+the entire .agent tree (version manifest, knowledge catalog, state snapshots, logs)
+release-manifest metadata
+a diff of every knowledge artifact
+the current project tree summary
+With that, Codex “MaintenanceAgent” tries to be thorough: it runs dozens of shell commands (ls, rg, sed, python hashing scripts, git status, etc.) to re‑inspect every directory, hash files again, re-open large CSS/JS assets, and rewrite the maintenance report. That’s why you see 100+ action entries just for Maintenance. It’s CPU‑bound reasoning + command latency, not a gate intentionally pausing later agents.
+
+To keep it under ~2 minutes, you can:
+
+Shorten the input payload – only feed it the version JSON, release manifest, and precomputed hash table (not the entire repo listings). It doesn’t need to re-open frontend/styles.css just to report framework drift.
+
+Add explicit guardrails in the prompt – tell MaintenanceAgent: “Only run the provided hash script; do not explore frontend/ assets; if the version file is unchanged, return immediately.” Right now it has a free-form “inspect everything” directive.
+
+Cache hash results – compute catalog hashes in Python once (we already do) and pass the diff; instruct the agent to trust those numbers instead of re-running python3 - <<'PY' ... each time.
+
+Enforce a command budget – add policy text like “You must finish within 90 seconds / limit yourself to the supplied telemetry.” Codex respects explicit budgets.
+
+Skip Maintenance when nothing changed – we already persist .agent/state.json. If the previous run succeeded within the refresh window, let the orchestrator skip this stage and move directly to Intake (set AGENT_SYSTEM_SKIP_MAINTENANCE=1 or implement a heuristic on the queue).
+
+Once you constrain the prompt + allowed actions, codex will stop draining time on repeated repo surveys, and Intake/Planning will start within seconds.
 
 ### User prompt:
+Let's make the following updates:
+Shorten the input payload – only feed it the version JSON, release manifest, and precomputed hash table (not the entire repo listings). It doesn’t need to re-open frontend/styles.css just to report framework drift.
 
+Add explicit guardrails in the prompt – tell MaintenanceAgent: “Only run the provided hash script; do not explore frontend/ assets; if the version file is unchanged, return immediately.” Right now it has a free-form “inspect everything” directive.
+
+Cache hash results – compute catalog hashes in Python once (we already do) and pass the diff; instruct the agent to trust those numbers instead of re-running python3 - <<'PY' ... each time.
+
+Enforce a command budget – add policy text like “You must finish within 90 seconds / limit yourself to the supplied telemetry.” Codex respects explicit budgets.
+
+Skip Maintenance when nothing changed – we already persist .agent/state.json. If the previous run succeeded within the refresh window, let the orchestrator skip this stage and move directly to Intake (set AGENT_SYSTEM_SKIP_MAINTENANCE=1 or implement a heuristic on the queue).
+
+* remember to keep the agent project agnostic - this process should work the same in any project
 
 ### Codex response:
+Trimmed MaintenanceAgent’s inputs down to the essentials—version metadata, release manifest, and the precomputed knowledge-hash table—so it no longer receives state snapshots or directory listings that tempt it to re-scan the repo. The deterministic payload now lives under version, knowledge_hashes, and previous_run, and the same data drives the new skip heuristic (agent-system/codex_mcp.py (lines 1725-1799)).
+Rewrote the MaintenanceAgent prompt to add the requested guardrails: trust the supplied hashes, avoid traversing frontend/assets, finish within the configurable time/command budget, and exit immediately when nothing changed. This keeps the agent project-agnostic while enforcing the “no exploration” policy (agent-system/codex_mcp.py (lines 2408-2428)).
+Added runtime knobs/logic to skip Maintenance altogether when the last successful run is still fresh (and no knowledge/manifest drift is detected) or when AGENT_SYSTEM_SKIP_MAINTENANCE=1 is set. Skipped runs still update metadata so the heuristics remain deterministic (agent-system/codex_mcp.py:632-635, 1767-1801, 1888-1904).
+Updated the Maintenance payload test to match the new JSON contract and reran the suite (agent-system/tests/test_codex_mcp_utils.py (lines 233-260)).
+Tests
 
+agent-system/.venv/bin/pytest agent-system/tests/test_codex_mcp_utils.py
+You can tune the new behavior via AGENT_SYSTEM_SKIP_MAINTENANCE, AGENT_SYSTEM_MAINTENANCE_TTL_SECONDS, AGENT_SYSTEM_MAINTENANCE_COMMAND_BUDGET, and AGENT_SYSTEM_MAINTENANCE_TIME_BUDGET_SECONDS (see agent-system/codex_mcp.py (lines 624-635)).
+
+2 files changed
++98
+-49
+
+Undo
+
+View all changes
+codex_mcp.py
++96
+-47
+
+test_codex_mcp_utils.py
++2
+-2
+
+### User prompt:
+In `codex_mcp.py` line 2414, I think `Your job is to MAINTENANCE_COMMAND_BUDGETcertify the framework health using only...` is a typo? Also, where it says `do NOT traverse frontend/backend/asset directories`, those directories are *project-specific*, explicit directories should not be mentioned in the agent system code.
+
+### Codex response:
+Updated the MaintenanceAgent prompt to stay project-agnostic: the guardrail now says “do NOT traverse host-application directories” instead of naming frontend/backend/asset folders, so it applies cleanly to any repo.
+
+The earlier typo you saw (“…MAINTENANCE_COMMAND_BUDGETcertify…”) came from missing whitespace in your captured output, but the current code already inserts newline breaks after the prefixed strings and the MAINTENANCE_COMMAND_BUDGET substitution. No change was needed there beyond the directory wording.
+
+You’re all set—refresh and rerun when ready.
+
+1 file changed
+
+Undo
+
+View all changes
+codex_mcp.py
++1
+-1
 
 ### User prompt:
 

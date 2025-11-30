@@ -242,6 +242,20 @@ def _format_utc_from_timestamp(timestamp: float, timespec: str = "seconds") -> s
     return datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec=timespec).replace("+00:00", "Z")
 
 
+def _parse_utc(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
 
 @dataclass
 class FixPlanStep:
@@ -615,6 +629,10 @@ DANGEROUS_PATCH_TYPES = {"delete"}
 AUTO_PATCH_APPROVAL_ENABLED = _is_truthy(os.getenv("AGENT_SYSTEM_AUTO_APPROVE_PATCH", "1"))
 DANGEROUS_EXEC_BINARIES = {"rm", "chmod", "chown"}
 INSTALL_BINARIES = {"pip", "pip3", "npm", "pnpm", "yarn", "node"}
+SKIP_MAINTENANCE_FLAG = _is_truthy(os.getenv("AGENT_SYSTEM_SKIP_MAINTENANCE", "0"))
+MAINTENANCE_SKIP_TTL_SECONDS = int(os.getenv("AGENT_SYSTEM_MAINTENANCE_TTL_SECONDS", "3600"))
+MAINTENANCE_COMMAND_BUDGET = os.getenv("AGENT_SYSTEM_MAINTENANCE_COMMAND_BUDGET", "5")
+MAINTENANCE_TIME_BUDGET_SECONDS = int(os.getenv("AGENT_SYSTEM_MAINTENANCE_TIME_BUDGET_SECONDS", "90"))
 
 
 def _persist_dashboard_entries() -> None:
@@ -1704,67 +1722,83 @@ def _load_version_metadata() -> dict[str, Any]:
     return payload
 
 
-def _build_state_summary() -> dict[str, Any]:
-    summary = {
-        "state_path": str(STATE_PATH),
-        "exists": STATE_PATH.exists(),
-        "planned_change_version": _WORKFLOW_STATE.planned_change_version,
-        "pending_fix_plan_stage": (_WORKFLOW_STATE.pending_fix_plan or {}).get("stage"),
-        "queue_length": len(_WORKFLOW_STATE.queue),
-    }
-    if STATE_PATH.exists():
-        try:
-            stat = STATE_PATH.stat()
-            summary["last_modified"] = _format_utc_from_timestamp(stat.st_mtime)
-            summary["size_bytes"] = stat.st_size
-        except OSError:
-            summary["stat_error"] = "unavailable"
-    else:
-        summary["warning"] = "state file missing"
-    return summary
-
-
-def _build_knowledge_summary(limit: int = 20) -> dict[str, Any]:
-    entries: list[dict[str, Any]] = []
-    total = len(_LATEST_KNOWLEDGE_SNAPSHOT)
-    for idx, (path, digest) in enumerate(sorted(_LATEST_KNOWLEDGE_SNAPSHOT.items())):
-        if idx >= limit:
-            remaining = total - limit
-            if remaining > 0:
-                entries.append({"path": "...", "hash": "...", "note": f"{remaining} additional entries truncated"})
-            break
-        entries.append({"path": path, "hash": digest})
-    summary = {
+def _build_knowledge_hash_payload() -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "catalog_path": str(KNOWLEDGE_CATALOG_PATH),
-        "catalog_exists": KNOWLEDGE_CATALOG_PATH.exists(),
-        "entry_count": total,
-        "entries": entries,
+        "hashes": _LATEST_KNOWLEDGE_SNAPSHOT,
         "diff": _KNOWLEDGE_DIFF,
+        "entry_count": len(_LATEST_KNOWLEDGE_SNAPSHOT),
     }
     if KNOWLEDGE_CATALOG_PATH.exists():
         try:
             stat = KNOWLEDGE_CATALOG_PATH.stat()
-            summary["catalog_last_modified"] = _format_utc_from_timestamp(stat.st_mtime)
-            summary["catalog_size_bytes"] = stat.st_size
+            payload["catalog_last_modified"] = _format_utc_from_timestamp(stat.st_mtime)
+            payload["catalog_size_bytes"] = stat.st_size
         except OSError:
-            summary["catalog_stat_error"] = "unavailable"
+            payload["catalog_stat_error"] = "unavailable"
     else:
-        summary["note"] = "Knowledge catalog missing; run bootstrap."
-    return summary
+        payload["warning"] = "Knowledge catalog missing; run bootstrap."
+    return payload
 
 
 def _build_maintenance_inputs_payload() -> dict[str, Any]:
     return {
-        "state": _build_state_summary(),
-        "knowledge": _build_knowledge_summary(),
         "version": _load_version_metadata(),
-        "maintenance_metadata": _WORKFLOW_STATE.metadata.get("maintenance") or {},
+        "knowledge_hashes": _build_knowledge_hash_payload(),
+        "previous_run": _WORKFLOW_STATE.metadata.get("maintenance") or {},
     }
 
 
 def _maintenance_inputs_block() -> str:
     payload = _build_maintenance_inputs_payload()
     return "\n### Deterministic Maintenance Inputs\n" + json.dumps(payload, indent=2) + "\n"
+
+
+def _diff_has_changes(diff: Optional[dict[str, Any]]) -> bool:
+    if not diff:
+        return False
+    for key in ("added", "removed", "changed"):
+        values = diff.get(key)
+        if isinstance(values, list) and values:
+            return True
+    return False
+
+
+def _record_maintenance_skip(reason: str) -> None:
+    maintenance_meta = _WORKFLOW_STATE.metadata.setdefault("maintenance", {})
+    maintenance_meta.update(
+        {
+            "last_run": _format_utc(timespec="seconds"),
+            "status": "success",
+            "skip_reason": reason,
+            "knowledge_diff": _KNOWLEDGE_DIFF,
+            "snapshot_entries": len(_LATEST_KNOWLEDGE_SNAPSHOT),
+        }
+    )
+
+
+def _should_skip_maintenance_stage() -> tuple[bool, Optional[str]]:
+    if SKIP_MAINTENANCE_FLAG:
+        return True, "AGENT_SYSTEM_SKIP_MAINTENANCE=1"
+
+    meta = _WORKFLOW_STATE.metadata.get("maintenance") or {}
+    if meta.get("status") != "success":
+        return False, None
+    last_run = _parse_utc(meta.get("last_run"))
+    if not last_run:
+        return False, None
+    age_seconds = (datetime.now(timezone.utc) - last_run).total_seconds()
+    if age_seconds > MAINTENANCE_SKIP_TTL_SECONDS:
+        return False, None
+    if _diff_has_changes(meta.get("knowledge_diff")):
+        return False, None
+    if _diff_has_changes(_KNOWLEDGE_DIFF):
+        return False, None
+    version_meta = _load_version_metadata()
+    if version_meta.get("update_available"):
+        return False, None
+    reason = f"cached success {int(age_seconds)}s ago"
+    return True, reason
 
 
 def _extract_planned_changes(text: Optional[str]) -> list[PlannedChange]:
@@ -1885,6 +1919,14 @@ async def _run_stage(stage: str, codex_mcp_server: AgentMCPServerStdio, task_lis
         if not pending_plan or (not requires_safety and not _stage_risk_requires_safety(risk)):
             print(f"[Codex MCP] → Skipping stage: {stage} (no safety review required).", flush=True)
             _record_stage_event(stage, "skipped", {"reason": "safety not required"})
+            return True
+    if stage == "MaintenanceAgent":
+        should_skip, reason = _should_skip_maintenance_stage()
+        if should_skip:
+            reason_text = reason or "cached success"
+            print(f"[Codex MCP] → Skipping stage: {stage} ({reason_text}).", flush=True)
+            _record_stage_event(stage, "skipped", {"reason": reason_text})
+            _record_maintenance_skip(reason_text)
             return True
     print(f"[Codex MCP] → Running stage: {stage}", flush=True)
     _record_stage_event(stage, "started")
@@ -2369,11 +2411,18 @@ def _build_agent(stage: str, codex_mcp_server: AgentMCPServerStdio) -> Agent:
         instructions = (
             prefix
             + "You are the MaintenanceAgent.\n"
-            "Before any work begins you must:\n"
-            "- Inspect `.agent/version.json`, `.agent/docs/`, `.agent/knowledge/`, and bootstrap artifacts.\n"
-            "- Confirm the framework version is current (warn if drift > 2 releases) and that the knowledge catalog hashes match.\n"
-            "- Emit findings when maintenance actions are required (e.g., rerun bootstrap, refresh indexes).\n"
-            "- Output `maintenance_report.md` under `agent-information/docs/` summarizing the checks.\n"
+            "Your job is to certify the framework health using only the deterministic telemetry provided below.\n"
+            "Strict constraints:\n"
+            f"- Finish within {MAINTENANCE_TIME_BUDGET_SECONDS} seconds and run no more than {MAINTENANCE_COMMAND_BUDGET} shell commands total.\n"
+            "- Use only the JSON under 'Deterministic Maintenance Inputs'; do NOT traverse host-application directories or rerun hashing scripts.\n"
+            "- Trust the `knowledge_hashes.hashes` table and `diff` arrays—they were computed for you. Never recompute them with Python.\n"
+            "- If `version.update_available` is absent AND every `knowledge_hashes.diff` list is empty, immediately document that everything is up to date and finish.\n"
+            "- Only write `/agent-information/docs/maintenance_report.md`; never modify other project files.\n"
+            "Tasks:\n"
+            "- Compare the local framework version against the release manifest and flag upgrade requirements.\n"
+            "- Review the knowledge hash diff for added/removed/changed artifacts and note any missing catalogs.\n"
+            "- Emit findings (`maintenance_notice` / `human_gap`) when maintenance actions are required, otherwise record that the system is healthy.\n"
+            "- Write `maintenance_report.md` summarizing the checks and recommended follow-ups.\n"
             f"{_format_knowledge_diff()}\n"
             + _maintenance_inputs_block()
             + _agent_status_footer("MaintenanceAgent", "maintenance", ["/agent-information/docs/maintenance_report.md"])
